@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/_revision/AGENTS.md, version 194bb204. -->
+<!-- From https://revision.studio/_revision/AGENTS.md, version 4f7c7848. -->
 ## Live preview
 
 This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
@@ -28,8 +28,12 @@ Only files git doesn't ignore are served, so build output in an ignored director
 This project has no build step and no bundler: don't add Vite, webpack, a `dist/` directory, or packages from npm.
 
 - Write TypeScript and JSX directly, and import each file by its real name, such as `./game.ts`. Revision serves `.ts`, `.tsx` and `.jsx` files as JavaScript.
-- Revision takes the types away without checking them, so a type error can go live. Check them with `tsc --noEmit` before every push:
-  a `pre-push` hook that runs it makes that certain. The tsconfig needs `allowImportingTsExtensions` and `noEmit`.
+- Revision takes the types away without checking them, so a type error can go live. Check them with `tsc --noEmit` before every push.
+  TypeScript is a tool for you, not part of what's served, so it isn't one of the packages this rule forbids: use `tsc` if it's installed,
+  and `npx --yes --package typescript tsc --noEmit` otherwise, which leaves nothing in the project.
+- Make the check certain with a hook: put it in `.githooks/pre-push`, and turn it on with `git config core.hooksPath .githooks`. A fresh clone needs that run once.
+- In the tsconfig, set `noEmit`, `allowImportingTsExtensions`, `verbatimModuleSyntax` and `erasableSyntaxOnly`: imports name real files,
+  type imports say they are, and nothing is written that only a compiler could turn into JavaScript.
 - JSX becomes calls of `h` and `Fragment`: write those in this project, and import them in each file that uses JSX.
 - Write what the project needs as its own modules, in plain CSS and plain DOM code, instead of reaching for a library.
   Styles are `<link>` tags in the page, not imports in a module.
