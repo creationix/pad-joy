@@ -4,12 +4,20 @@
 import { settings, onChange } from "./settings.js";
 import * as audio from "./audio.js";
 import { admin } from "./admin.js";
+import { BOSSES, CELL, LEVELS, barrierAt, buildHub, buildLevel, cellAt, distances, isSolid, middle, patchAt, setBarrier, toward } from "./dungeon.js";
 
 const canvas = document.getElementById("stage");
 const g = canvas.getContext("2d");
 
+/** The size of the world. It is the screen's, except in a dungeon, which scrolls. */
 let W = 0;
 let H = 0;
+/** The size of the screen. */
+let VW = 0;
+let VH = 0;
+let themePinned = false;
+/** Hints are spoken up one at a time, with a gap between. */
+let hintWait = 0;
 /** One hundredth of the screen's short side: all sizes are in these. */
 let U = 1;
 let background = null;
@@ -18,6 +26,9 @@ const THEMES = {
   space: { bg: ["#04020c", "#150b33"], ambient: "stars", target: "star", hues: [50, 190, 300, 130, 20] },
   ocean: { bg: ["#010c14", "#053049"], ambient: "bubbles", target: "bubble", hues: [180, 205, 160, 300, 45] },
   garden: { bg: ["#04100a", "#10301c"], ambient: "fireflies", target: "flower", hues: [330, 50, 280, 10, 200] },
+  lava: { bg: ["#0d0302", "#6a1803"], ambient: "embers", target: "flame", hues: [18, 38, 52, 4, 300] },
+  oil: { bg: ["#020203", "#1a1226"], ambient: "sheen", target: "blob", hues: [285, 195, 55, 325, 150] },
+  ice: { bg: ["#050d1a", "#2b5f80"], ambient: "snow", target: "crystal", hues: [185, 210, 255, 320, 160] },
 };
 
 const STYLES = {
@@ -93,6 +104,62 @@ const DASH_SPEED = 200;
 /** How long a hit or a waking player can't be hurt again. */
 const SAFE_AFTER = 2;
 const STRAY_LIFE = 10;
+/**
+ * The baddies that hunt. Pace and turn scale the difficulty's own; a guard of
+ * "level" is the shield the difficulty gives, "all" is armour all the way
+ * round. Worth is what one feeds whoever finishes it.
+ */
+const BADDIES = {
+  chaser: { r: 5, pace: 1, turn: 1, guard: "level", hue: 320, worth: 2 },
+  // Keeps its distance, circles, and fires slow bolts a burst can snuff out.
+  shooter: { r: 4.4, pace: 0.8, turn: 1.6, guard: "none", hue: 20, worth: 3 },
+  // Snatches buddies and runs for the edge with them.
+  thief: { r: 4, pace: 1.25, turn: 1.8, guard: "none", hue: 150, worth: 3 },
+  // Slow and big; it breaks into two quick little ones.
+  splitter: { r: 6.8, pace: 0.75, turn: 0.8, guard: "level", hue: 265, worth: 2 },
+  mini: { r: 3, pace: 1.35, turn: 1.5, guard: "none", hue: 265, worth: 1 },
+  // Only a full charge, or a comet, cracks its armour.
+  armoured: { r: 5.6, pace: 0.7, turn: 0.9, guard: "all", hue: 205, worth: 4 },
+  // Takes several hits, and between them throws out bolts and little ones.
+  boss: { r: 10, pace: 0.6, turn: 0.7, guard: "front", hue: 355, worth: 12, boss: true },
+  // A dragon: a head no blow can reach while it has a tail. The tail comes off
+  // a piece at a time, from the tip, and the shorter it gets the faster it goes.
+  worm: { r: 6.5, pace: 1.05, turn: 1.1, guard: "tail", hue: 95, worth: 14, boss: true },
+  // Two shields turn round it, and a blow only lands through the gap between
+  // them. The gaps are where its bolts come out.
+  spinner: { r: 9, pace: 0.5, turn: 0.8, guard: "spin", hue: 175, worth: 12, boss: true },
+  // Two of them. One knocked down gets up again, unless the other is knocked
+  // down while it lies there.
+  twin: { r: 7, pace: 1.15, turn: 1.3, guard: "front", hue: 230, worth: 8, boss: true },
+  // Slow, and it fills the place with rings of bolts, each with one gap to get through.
+  warden: { r: 9.5, pace: 0.35, turn: 0.6, guard: "front", hue: 40, worth: 12, boss: true },
+};
+const BOSS_NAMES = { boss: "Boss!", worm: "Dragon!", spinner: "Spinner!", twin: "Twins!", warden: "Warden!" };
+const SPIN_GAP = 1.2;
+const TWIN_TIME = 5;
+const VERSUS_TIME = 60;
+const WORM_R = 3.7;
+/** How long a full-charge blast leaves a player unable to charge another. */
+const BLAST_REST = 4;
+/** Which of them turn up outside a quest. Easy stays as gentle as it was. */
+const MIX = {
+  easy: ["chaser"],
+  medium: ["chaser", "chaser", "thief", "splitter"],
+  hard: ["chaser", "shooter", "thief", "splitter", "armoured"],
+};
+const SHOOT_RANGE = 38;
+const BOLT_R = 1.5;
+/** A burst at least this strong cracks armour: all but a full charge. */
+const CRACK_POWER = 4;
+/** Points: pops in a row without being hit raise what each is worth. */
+const STREAK_STEP = 6;
+const MAX_MULT = 5;
+const BANK_R = 8;
+const BANK_LIFE = 10;
+const BANK_HOLD = 0.8;
+const QUEST_HEARTS = 3;
+const MAX_HEARTS = 5;
+const QUEST_STORE = "padjoy.quest.best";
 
 const players = new Map();
 const particles = [];
@@ -113,8 +180,59 @@ let chaserWait = 4;
 const pickups = [];
 const shots = [];
 let pickupWait = 8;
-/** Fingers come and go, so everything touch earns is kept by one crew. */
-const crew = { kind: "crew", x: 0, y: 0, r: 3, hue: 0, feed: 0, buddies: [], level: 0, paradeIn: 0, pad: null };
+/** What shooters and bosses fire. */
+const bolts = [];
+/** Where carried points can be made safe, while it's open. */
+let bank = null;
+let bankWait = 10;
+/** The quest: waves of baddies, shared hearts, and the best wave reached. */
+const quest = { wave: 0, queue: [], fighting: false, rest: 3, spawnIn: 0, hearts: QUEST_HEARTS, over: 0, wipe: false, best: 0 };
+try {
+  quest.best = Number(localStorage.getItem(QUEST_STORE)) || 0;
+} catch {
+  // No storage: the best wave lasts for this visit.
+}
+let mode = null;
+/** Fingers come and go, so they share one rest after a big blast. */
+let touchTired = 0;
+/** A versus round: a minute to out-score everyone, then a breather. */
+const versus = { running: false, time: 0, rest: 0, winner: null, tie: false };
+/** A dungeon tile's side, in U. */
+const TILE = 6;
+const DUNGEON_STORE = "padjoy.dungeon.v1";
+/** How long a player can be off the screen before a bubble fetches it. */
+const AWAY_AFTER = 1.2;
+/** The dungeon's map while one is being played, and where the screen is on it. */
+let maze = null;
+const cam = { x: 0, y: 0 };
+/** The player the screen follows: the one furthest along. */
+let lead = null;
+const dungeon = { level: 0, gems: 0, kos: 0, secrets: 0, keys: new Set(), done: 0, result: null, homeHold: 0, homeArmed: false, stars: {}, detail: {} };
+/** Door and key colours. */
+const KEY_HUES = [48, 320];
+/** What each player has banked and bought, kept by the player's id so it is there next time. */
+const LEDGER_STORE = "padjoy.ledger.v1";
+let ledger = {};
+try {
+  ledger = JSON.parse(localStorage.getItem(LEDGER_STORE) || "{}") || {};
+} catch {
+  // No storage: points and perks last for this visit.
+}
+function saveLedger(p) {
+  ledger[p.id] = { points: p.points, perks: p.perks };
+  try {
+    localStorage.setItem(LEDGER_STORE, JSON.stringify(ledger));
+  } catch {
+    // Not saved; it still counts for this visit.
+  }
+}
+try {
+  const saved = JSON.parse(localStorage.getItem(DUNGEON_STORE) || "{}");
+  dungeon.stars = saved.stars || {};
+  dungeon.detail = saved.detail || {};
+} catch {
+  // No storage, or a damaged save: every level but the first is locked again.
+}
 let jar = [];
 let celebrating = 0;
 let celebrateTick = 0;
@@ -125,7 +243,9 @@ let clock = 0;
 const rand = (a, b) => a + Math.random() * (b - a);
 const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
-const theme = () => THEMES[settings.theme];
+/** A dungeon level's own theme, unless the player has picked one since coming to the dungeon. */
+const levelTheme = () => (maze && maze.theme && !themePinned ? maze.theme : null);
+const theme = () => THEMES[levelTheme() || settings.theme];
 const style = () => STYLES[settings.style];
 const difficulty = () => DIFFICULTY[settings.difficulty];
 
@@ -136,27 +256,67 @@ function color(hue, alpha = 1, lighter = 0) {
 
 function resize() {
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
-  W = window.innerWidth;
-  H = window.innerHeight;
-  U = Math.min(W, H) / 100;
-  canvas.width = Math.round(W * ratio);
-  canvas.height = Math.round(H * ratio);
+  const old = U;
+  VW = window.innerWidth;
+  VH = window.innerHeight;
+  U = Math.min(VW, VH) / 100;
+  if (maze) {
+    // The dungeon is measured in U, so everything in it moves with the scale.
+    rescale(U / old);
+    W = maze.tw * TILE * U;
+    H = maze.th * TILE * U;
+  } else {
+    W = VW;
+    H = VH;
+  }
+  canvas.width = Math.round(VW * ratio);
+  canvas.height = Math.round(VH * ratio);
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   paintBackground();
 }
 
 function paintBackground() {
-  background = g.createLinearGradient(0, 0, 0, H);
+  background = g.createLinearGradient(0, 0, 0, VH);
   background.addColorStop(0, theme().bg[0]);
   background.addColorStop(1, theme().bg[1]);
 }
 
-function applySettings() {
+function syncTheme() {
+  audio.setTheme(levelTheme());
   paintBackground();
+}
+
+function applySettings(key) {
+  if (key === "theme") {
+    // A theme chosen by hand is kept, over any a dungeon level would bring.
+    themePinned = true;
+  }
+  if (settings.play !== mode) {
+    themePinned = false;
+  }
+  syncTheme();
   audio.applyLevels();
   canvas.style.opacity = settings.brightness === "dim" ? "0.5" : "1";
   if (settings.play === "poke") {
     targets.length = 0;
+  }
+  if (settings.play !== mode) {
+    // A change of game starts the baddies, and any quest, afresh.
+    mode = settings.play;
+    chasers.length = 0;
+    bolts.length = 0;
+    resetQuest();
+    versus.running = false;
+    versus.rest = 0;
+    versus.winner = null;
+    if (mode === "dungeon") {
+      loadDungeon(0);
+    } else if (maze) {
+      leaveDungeon();
+    }
+  }
+  if (settings.play === "poke" || settings.points !== "on") {
+    bank = null;
   }
   if (settings.play !== "count") {
     jar = [];
@@ -181,11 +341,35 @@ function floater(text, x, y, hue, size = 12) {
 
 /** A burst of colour that also pops any target it reaches. */
 function burst(x, y, hue, power = 1, player = null) {
+  if (player?.bubble) {
+    // Inside a bubble there is only a little sparkle to make.
+    for (let i = 0; i < 6; i++) {
+      spark(x, y, hue + rand(-18, 18), 20, rand(0.3, 0.6), rand(0.5, 1));
+    }
+    return;
+  }
   const count = Math.round(16 * power);
   for (let i = 0; i < count; i++) {
     spark(x, y, hue + rand(-18, 18), 55 * Math.sqrt(power), rand(0.5, 1.1), rand(0.8, 1.8) * Math.sqrt(power));
   }
+  if (player && power > 2) {
+    // A big blast takes it out of a player: the bigger, the longer before the next.
+    const rest = ((BLAST_REST * (power - 1)) / (MAX_CHARGE * 2.5)) * (player.perks.rest ? 0.5 : 1);
+    if (player.kind === "touch") {
+      touchTired = rest;
+    } else {
+      player.tired = rest;
+    }
+  }
   const reach = (9 + 6 * power) * U;
+  for (const p of players.values()) {
+    if (p.bubble && Math.hypot(p.x - x, p.y - y) < reach + p.r * U) {
+      popBubble(p);
+    }
+  }
+  if (maze) {
+    blastMaze(x, y, reach, power);
+  }
   shove(x, y, reach, power);
   for (let i = targets.length - 1; i >= 0; i--) {
     const t = targets[i];
@@ -232,8 +416,7 @@ function spawnTarget() {
     kind,
     hits: kind === "big" ? BIG_HITS : 1,
     shake: 0,
-    x: rand(0.2, 0.8) * W,
-    y: rand(0.2, 0.75) * H,
+    ...(nearSpot() || { x: rand(0.2, 0.8) * W, y: rand(0.2, 0.75) * H }),
     vx: Math.cos(angle),
     vy: Math.sin(angle),
     r: kind === "big" ? 11 : kind === "gold" ? 5.5 * d.size : 4.5 * d.size,
@@ -293,7 +476,11 @@ function popTarget(index, player) {
       rumble(p, 1, 0.7, 400);
     }
   }
-  feed(player?.kind === "touch" ? crew : player, t.hue, t.kind === "big" ? FEED : 1);
+  feed(player, t.hue, t.kind === "big" ? FEED : 1);
+  award(player, t.kind === "big" ? 5 : t.kind === "gold" ? 3 : 1);
+  if (versus.running && player && player.kind !== "touch") {
+    player.vs += t.kind === "big" ? 5 : t.kind === "gold" ? 3 : 1;
+  }
   if (settings.play === "count" && celebrating <= 0) {
     jar.push(t.hue);
     floater(String(jar.length), t.x, t.y, t.hue, 16);
@@ -310,9 +497,12 @@ function popTarget(index, player) {
   }
 }
 
-/** Credits pops to whoever made them; enough of them hatch a buddy. */
+/**
+ * Credits pops to whoever made them; enough of them hatch a buddy. Fingers
+ * and the mouse have no body for a buddy to follow, so they earn none.
+ */
 function feed(owner, hue, amount) {
-  if (!owner) {
+  if (!owner || owner.kind === "touch") {
     return;
   }
   owner.feed += amount;
@@ -330,15 +520,9 @@ function feed(owner, hue, amount) {
   }
 }
 
-/** Everyone who can keep buddies: each avatar, and the touch crew. */
+/** Everyone who can keep buddies: the players with a body. */
 function owners() {
-  const list = [crew];
-  for (const p of players.values()) {
-    if (p.kind !== "touch") {
-      list.push(p);
-    }
-  }
-  return list;
+  return [...players.values()].filter((p) => p.kind !== "touch");
 }
 
 function updateBuddies(dt) {
@@ -394,7 +578,7 @@ function updateBuddies(dt) {
 
 function updateTargets(dt) {
   const d = difficulty();
-  if (settings.play === "poke") {
+  if (settings.play === "poke" || inHub()) {
     return;
   }
   spawnWait -= dt;
@@ -407,6 +591,11 @@ function updateTargets(dt) {
     const t = targets[i];
     t.age += dt;
     t.shake = Math.max(0, t.shake - dt * 3);
+    if (maze && Math.hypot(t.x - cam.x - VW / 2, t.y - cam.y - VH / 2) > 170 * U) {
+      // Left far behind: it goes, and another turns up near the players.
+      targets.splice(i, 1);
+      continue;
+    }
     if (t.fuse !== undefined) {
       t.fuse -= dt;
       if (t.fuse <= 0) {
@@ -452,6 +641,7 @@ function updateTargets(dt) {
     if (t.x > W - edge) { t.x = W - edge; t.vx = -Math.abs(t.vx); }
     if (t.y < edge) { t.y = edge; t.vy = Math.abs(t.vy); }
     if (t.y > H - edge) { t.y = H - edge; t.vy = -Math.abs(t.vy); }
+    bounceOff(t, edge);
   }
 }
 
@@ -467,7 +657,7 @@ function danger() {
  * presses buttons is never chased or hurt.
  */
 function canBeChased(p) {
-  return p.kind !== "touch" && !p.auto && !p.asleep && !p.driving && p.ko <= 0;
+  return p.kind !== "touch" && !p.auto && !p.asleep && !p.driving && p.ko <= 0 && !p.bubble;
 }
 
 function canBeHurt(p) {
@@ -502,20 +692,20 @@ function edgeSpot() {
 }
 
 /** A short, fast lunge. Nothing can hurt a dashing player, and it can strike a chaser. */
-function startDash(p) {
-  if (p.cool > 0 || p.ko > 0) {
+function startDash(p, fire = true) {
+  if (p.cool > 0 || p.ko > 0 || p.bubble) {
     return;
   }
-  if (p.weapon) {
+  if (p.weapon && fire) {
     shoot(p);
     return;
   }
   const push = Math.hypot(p.moveX, p.moveY);
   p.dashX = push > 0.3 ? p.moveX / push : p.faceX;
   p.dashY = push > 0.3 ? p.moveY / push : p.faceY;
-  p.dash = DASH_TIME;
-  p.strike = DASH_TIME + 0.1;
-  p.cool = difficulty().cool;
+  p.dash = DASH_TIME * (p.perks.dash ? 1.4 : 1);
+  p.strike = p.dash + 0.1;
+  p.cool = difficulty().cool * (p.perks.rest ? 0.7 : 1);
   p.coolMax = p.cool;
   p.boing = 0.4;
   p.fierce = 0.5;
@@ -572,6 +762,32 @@ function plunder(winner, loser) {
 }
 
 function hurt(p, fromX, fromY, by = null) {
+  if (p.shield > 0) {
+    // A bought shield takes the blow, and is a while coming back.
+    p.shield = 0;
+    p.shieldWait = 20;
+    p.safe = SAFE_AFTER;
+    audio.sfx.clang();
+    rumble(p, 0.7, 0.2, 150);
+    for (let i = 0; i < 24; i++) {
+      spark(p.x, p.y, 185 + rand(-10, 10), 60, rand(0.4, 0.9), rand(0.8, 1.6));
+    }
+    return;
+  }
+  // Points still carried are lost, and the streak with them.
+  if (p.pot > 0) {
+    floater(`-${p.pot}`, p.x, p.y - p.r * 2 * U, 355, 5);
+  }
+  p.pot = 0;
+  p.streak = 0;
+  p.banking = 0;
+  if (by && versus.running && p.vs > 0) {
+    // In a versus round a hit steals points.
+    const taken = Math.min(2, p.vs);
+    p.vs -= taken;
+    by.vs += taken;
+    floater(`+${taken}`, by.x, by.y - by.r * 3 * U, by.hue, 6);
+  }
   const dx = p.x - fromX;
   const dy = p.y - fromY;
   const distance = Math.hypot(dx, dy) || 1;
@@ -592,6 +808,9 @@ function hurt(p, fromX, fromY, by = null) {
     audio.sfx.ouch();
     rumble(p, 1, 0.5, 300);
   } else {
+    if (maze) {
+      dungeon.kos += 1;
+    }
     p.ko = difficulty().ko;
     p.charge = 0;
     letGo(p);
@@ -601,19 +820,581 @@ function hurt(p, fromX, fromY, by = null) {
     if (by) {
       plunder(by, p);
     }
+    if (settings.play === "quest" && quest.over <= 0) {
+      quest.hearts -= 1;
+      if (quest.hearts <= 0) {
+        endQuest();
+      }
+    }
     rumble(p, 1, 1, 500);
   }
 }
 
+function scoring() {
+  return settings.points === "on" && settings.play !== "poke";
+}
+
+/** What a player's pops are worth just now. */
+function mult(p) {
+  return Math.min(MAX_MULT, 1 + Math.floor(p.streak / STREAK_STEP));
+}
+
+/**
+ * Points go into a pot the player carries. Each pop in a row makes the next
+ * worth more, but a hit empties the pot: only the bank makes it safe, and
+ * banking starts the streak again.
+ */
+function award(p, base) {
+  if (!p || p.kind === "touch" || !scoring()) {
+    return;
+  }
+  const before = mult(p);
+  p.streak += 1;
+  p.pot += base * before;
+  if (mult(p) > before) {
+    floater(`×${mult(p)}`, p.x, p.y - p.r * 2 * U, GOLD_HUE, 6);
+    audio.sfx.sparkle();
+  }
+}
+
+function inHub() {
+  return maze !== null && !dungeon.level;
+}
+
+function updateBank(dt) {
+  if (inHub()) {
+    bank = null;
+    return;
+  }
+  const carriers = scoring() ? [...players.values()].filter((p) => p.kind !== "touch" && p.pot > 0 && p.ko <= 0) : [];
+  if (!bank) {
+    if (carriers.length) {
+      bankWait -= dt;
+      if (bankWait <= 0) {
+        bank = { ...(nearSpot() || { x: rand(0.2, 0.8) * W, y: rand(0.25, 0.7) * H }), age: 0 };
+        audio.sfx.sparkle();
+      }
+    }
+    return;
+  }
+  bank.age += dt;
+  if (bank.age > BANK_LIFE) {
+    bank = null;
+    bankWait = rand(12, 20);
+    return;
+  }
+  for (const p of players.values()) {
+    if (!carriers.includes(p) || Math.hypot(p.x - bank.x, p.y - bank.y) > BANK_R * U) {
+      p.banking = 0;
+      continue;
+    }
+    p.banking += dt;
+    if (p.banking >= BANK_HOLD) {
+      p.points += p.pot;
+      saveLedger(p);
+      floater(`+${p.pot}`, p.x, p.y - p.r * 2 * U, GOLD_HUE, 8);
+      p.pot = 0;
+      p.streak = 0;
+      p.banking = 0;
+      p.boing = 1;
+      audio.sfx.gold();
+      rumble(p, 0.6, 1, 300);
+      for (let n = 0; n < 40; n++) {
+        spark(p.x, p.y, GOLD_HUE + rand(-10, 10), 70, rand(0.6, 1.3), rand(0.8, 2));
+      }
+    }
+  }
+}
+
+/** A new baddie: in from the edge, or already in play at a given spot. */
+function spawnBaddie(kind, x, y, pair = null) {
+  const born = x !== undefined;
+  const spot = born ? { x, y } : edgeSpot();
+  const tier = maze ? dungeon.level / 4 : quest.wave / 5;
+  const rank = Math.max(1, Math.floor(tier));
+  const hp = { boss: 4 + 2 * rank, worm: 3, spinner: 4 + rank, twin: 3, warden: 4 + 2 * rank }[kind] || 1;
+  const length = kind === "worm" ? 6 + 2 * rank : 0;
+  const c = {
+    kind,
+    x: spot.x,
+    y: spot.y,
+    heading: Math.atan2(H / 2 - spot.y, W / 2 - spot.x),
+    r: BADDIES[kind].r,
+    age: born ? 1 : 0,
+    stun: 0,
+    calm: 0,
+    flinch: 0,
+    kx: 0,
+    ky: 0,
+    hp,
+    maxHp: hp,
+    fire: rand(2, 3.5),
+    spin: Math.random() < 0.5 ? -1 : 1,
+    trick: false,
+    cracked: false,
+    loot: [],
+    flee: null,
+    tail: Array.from({ length }, () => ({ x: spot.x, y: spot.y })),
+    maxTail: length,
+    tailSafe: 0,
+    whirl: 0,
+    down: 0,
+    doomed: false,
+    twin: pair,
+  };
+  chasers.push(c);
+  if (kind === "twin" && !pair) {
+    c.twin = born ? spawnBaddie(kind, x + 16 * U, y, c) : spawnBaddie(kind, undefined, undefined, c);
+  }
+  return c;
+}
+
+/** Little ones thrown out to either side of a baddie. */
+function hatchMinis(c) {
+  for (const side of [-1, 1]) {
+    const angle = c.heading + (side * Math.PI) / 2;
+    const m = spawnBaddie("mini", c.x, c.y);
+    m.heading = angle;
+    m.kx = Math.cos(angle) * 45 * U;
+    m.ky = Math.sin(angle) * 45 * U;
+    m.stun = 0.6;
+  }
+}
+
+function fireBolt(c, angle) {
+  const speed = difficulty().chase * 1.5 * U;
+  bolts.push({
+    x: c.x + Math.cos(angle) * c.r * U,
+    y: c.y + Math.sin(angle) * c.r * U,
+    vx: Math.cos(angle) * speed,
+    vy: Math.sin(angle) * speed,
+    life: 6,
+  });
+}
+
+function guardOf(c) {
+  const guard = BADDIES[c.kind].guard;
+  if (guard === "all") {
+    return c.cracked ? "none" : "all";
+  }
+  if (guard === "tail") {
+    return c.tail.length ? "all" : "none";
+  }
+  if (c.down > 0) {
+    return "none";
+  }
+  return guard === "level" ? difficulty().guard : guard;
+}
+
+/** Whether a blow lands, coming in at this angle off the baddie's heading. */
+function isOpen(c, side, angle) {
+  const guard = guardOf(c);
+  if (guard === "spin") {
+    // The gaps are a quarter turn either side of where its shields point.
+    return Math.abs(Math.abs(wrap(angle - c.whirl)) - Math.PI / 2) < SPIN_GAP / 2;
+  }
+  return guard === "none" || (guard === "front" && side > Math.PI / 3) || (guard === "back" && side > (Math.PI * 2) / 3);
+}
+
+/** A blow that got through. It says whether that finished the baddie. */
+function strike(index, by, fromX, fromY) {
+  const c = chasers[index];
+  if (c.flinch > 0 || c.tail.length || c.down > 0) {
+    return false;
+  }
+  c.hp -= 1;
+  if (c.hp <= 0) {
+    const other = c.kind === "twin" && chasers.includes(c.twin) ? c.twin : null;
+    if (other && other.down <= 0) {
+      // One twin down: it lies there a few seconds, for the other to be put down too.
+      c.down = TWIN_TIME;
+      c.kx = 0;
+      c.ky = 0;
+      audio.sfx.hit(4);
+      rumble(by, 0.8, 0.3, 160);
+      floater("Now the other!", c.x, c.y - c.r * 2 * U, BADDIES.twin.hue, 5);
+      return false;
+    }
+    if (other) {
+      // Both down together: the second goes when its turn comes round.
+      other.doomed = true;
+    }
+    killChaser(index, by);
+    return true;
+  }
+  const dx = c.x - fromX;
+  const dy = c.y - fromY;
+  const distance = Math.hypot(dx, dy) || 1;
+  c.flinch = 0.8;
+  c.stun = 0.6;
+  c.kx = (dx / distance) * 35 * U;
+  c.ky = (dy / distance) * 35 * U;
+  for (let n = 0; n < 24; n++) {
+    spark(c.x, c.y, BADDIES[c.kind].hue + rand(-20, 20), 60, rand(0.4, 0.9), rand(0.8, 1.8));
+  }
+  audio.sfx.hit(c.maxHp - c.hp);
+  rumble(by, 0.8, 0.3, 120);
+  return false;
+}
+
 function killChaser(index, by) {
   const [c] = chasers.splice(index, 1);
+  const kind = BADDIES[c.kind];
   chaserWait = 6;
-  for (let n = 0; n < 50; n++) {
-    spark(c.x, c.y, 310 + rand(-30, 30), 80, rand(0.6, 1.4), rand(0.8, 2.2));
+  quest.gone += 1;
+  for (let n = 0; n < (kind.boss ? 120 : 50); n++) {
+    spark(c.x, c.y, kind.hue + rand(-30, 30), kind.boss ? 110 : 80, rand(0.6, 1.4), rand(0.8, 2.2));
   }
   audio.sfx.squash();
   rumble(by, 0.9, 0.6, 250);
-  feed(by, 310, FEED / 2);
+  feed(by, kind.hue, kind.worth);
+  award(by, kind.worth * 3);
+  if (versus.running && by && by.kind !== "touch") {
+    by.vs += 2;
+  }
+  // Whatever a thief was carrying is dropped for anyone to gather.
+  for (const b of c.loot) {
+    const angle = rand(0, Math.PI * 2);
+    const speed = rand(15, 30) * U;
+    strays.push({ x: c.x, y: c.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, hue: b.hue, phase: b.phase, age: 0 });
+  }
+  if (c.kind === "splitter") {
+    hatchMinis(c);
+  }
+  if (kind.boss) {
+    audio.sfx.big(MAX_CHARGE);
+    quest.hearts = Math.min(MAX_HEARTS, quest.hearts + 1);
+    pickups.push({ kind: pick(Object.keys(WEAPONS)), x: c.x, y: c.y, age: 0, phase: rand(0, 6) });
+    for (const p of players.values()) {
+      rumble(p, 1, 0.7, 500);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- quest
+
+function resetQuest() {
+  quest.wave = 0;
+  quest.queue = [];
+  quest.fighting = false;
+  quest.rest = 3;
+  quest.hearts = QUEST_HEARTS;
+  quest.over = 0;
+  quest.wipe = false;
+  quest.gone = 0;
+}
+
+/** Who a wave sends: each new kind arrives in its own wave, then joins the mix. */
+function waveList(n) {
+  if (n % 5 === 0) {
+    // The bosses take turns.
+    return [BOSSES[(n / 5 - 1) % BOSSES.length]];
+  }
+  const pool = ["chaser"];
+  if (n >= 2) pool.push("thief");
+  if (n >= 3) pool.push("splitter");
+  if (n >= 4) pool.push("shooter");
+  if (n >= 6) pool.push("armoured");
+  const count = Math.min(8, 1 + Math.ceil(n / 2));
+  const list = [pool[pool.length - 1]];
+  while (list.length < count) {
+    list.push(pick(pool));
+  }
+  return list;
+}
+
+function saveBest() {
+  if (quest.wave > quest.best) {
+    quest.best = quest.wave;
+    try {
+      localStorage.setItem(QUEST_STORE, String(quest.best));
+    } catch {
+      // Not saved; it still shows for this visit.
+    }
+  }
+}
+
+/** The last heart is gone: the quest stops, shows how far it got, and starts over. */
+function endQuest() {
+  quest.wave = Math.max(0, quest.wave - (quest.fighting ? 1 : 0));
+  saveBest();
+  quest.over = 6;
+  quest.wipe = true;
+  audio.say("Good try!", { queue: true });
+}
+
+function updateQuest(dt) {
+  if (quest.over > 0) {
+    if (quest.wipe) {
+      quest.wipe = false;
+      for (const c of chasers) {
+        for (let n = 0; n < 20; n++) {
+          spark(c.x, c.y, BADDIES[c.kind].hue, 60, rand(0.4, 1), rand(0.8, 1.8));
+        }
+      }
+      chasers.length = 0;
+      bolts.length = 0;
+    }
+    quest.over -= dt;
+    if (quest.over <= 0) {
+      resetQuest();
+    }
+    return;
+  }
+  // It waits for someone who is steering.
+  const anyone = [...players.values()].some((p) => p.kind !== "touch" && !p.auto && !p.asleep && !p.driving);
+  if (!anyone) {
+    return;
+  }
+  if (!quest.fighting) {
+    quest.rest -= dt;
+    if (quest.rest <= 0) {
+      quest.wave += 1;
+      quest.queue = waveList(quest.wave);
+      quest.fighting = true;
+      quest.gone = 0;
+      quest.spawnIn = 1.5;
+      const boss = BADDIES[quest.queue[0]].boss;
+      const title = BOSS_NAMES[quest.queue[0]] || `Wave ${quest.wave}`;
+      floater(title, W / 2, H * 0.4, boss ? 355 : 190, 10);
+      audio.say(title, { urgent: true });
+      audio.sfx.growl();
+    }
+    return;
+  }
+  const cap = Math.min(5, 2 + Math.floor(quest.wave / 3));
+  if (quest.queue.length) {
+    quest.spawnIn -= dt;
+    if (quest.spawnIn <= 0 && chasers.length < cap) {
+      spawnBaddie(quest.queue.shift());
+      quest.spawnIn = 2.2;
+    }
+  } else if (!chasers.length) {
+    quest.fighting = false;
+    quest.rest = 4;
+    saveBest();
+    audio.sfx.fanfare();
+    floater("Clear!", W / 2, H * 0.4, GOLD_HUE, 10);
+    if (scoring()) {
+      for (const p of players.values()) {
+        if (canBeChased(p)) {
+          p.pot += 10 * quest.wave;
+        }
+      }
+    }
+  }
+}
+
+/** Which piece of a dragon's tail a circle touches, the tip first, or -1. */
+function wormTouch(c, x, y, r) {
+  for (let n = c.tail.length - 1; n >= 0; n--) {
+    if (Math.hypot(c.tail[n].x - x, c.tail[n].y - y) < r + WORM_R * U) {
+      return n;
+    }
+  }
+  return -1;
+}
+
+/** The tip of the tail comes off. With the last piece gone, the head can be struck. */
+function popTail(c, by) {
+  const piece = c.tail.pop();
+  c.tailSafe = 0.35;
+  for (let n = 0; n < 26; n++) {
+    spark(piece.x, piece.y, GOLD_HUE + rand(-20, 20), 65, rand(0.4, 1), rand(0.8, 1.8));
+  }
+  audio.sfx.hit(c.maxTail - c.tail.length);
+  rumble(by, 0.8, 0.4, 140);
+  feed(by, BADDIES.worm.hue, 1);
+  award(by, 3);
+  if (!c.tail.length) {
+    c.stun = 1.2;
+    c.kx = 0;
+    c.ky = 0;
+    audio.sfx.growl();
+  }
+}
+
+/** The tail follows the head in a line, and hurts whoever runs into it. */
+function updateWorm(c, dt) {
+  c.tailSafe = Math.max(0, c.tailSafe - dt);
+  let leader = c;
+  let gap = (c.r * 0.8 + WORM_R) * U;
+  for (const piece of c.tail) {
+    const dx = leader.x - piece.x;
+    const dy = leader.y - piece.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance > gap) {
+      const pull = 1 - gap / distance;
+      piece.x += dx * pull;
+      piece.y += dy * pull;
+    }
+    pushOut(piece, WORM_R * 0.6 * U);
+    leader = piece;
+    gap = WORM_R * 1.7 * U;
+  }
+  if (c.age < 1) {
+    return;
+  }
+  for (const p of players.values()) {
+    if (p.kind === "touch" || p.bubble) {
+      continue;
+    }
+    const n = wormTouch(c, p.x, p.y, p.r * U);
+    if (n < 0) {
+      continue;
+    }
+    const piece = c.tail[n];
+    if (p.strike > 0) {
+      // A dash takes off the tip, and bounces off any other piece.
+      const dx = p.x - piece.x;
+      const dy = p.y - piece.y;
+      const distance = Math.hypot(dx, dy) || 1;
+      p.dash = 0;
+      p.strike = 0;
+      p.safe = 0.5;
+      p.vx = (dx / distance) * 60 * U;
+      p.vy = (dy / distance) * 60 * U;
+      if (n === c.tail.length - 1 && c.tailSafe <= 0) {
+        popTail(c, p);
+      } else {
+        audio.sfx.clang();
+        rumble(p, 0.6, 0, 100);
+      }
+    } else if (canBeHurt(p)) {
+      hurt(p, piece.x, piece.y);
+    }
+  }
+}
+
+function nearestEdge(c) {
+  if (maze && c.home) {
+    // In a dungeon there is no edge to run for: it makes for its den.
+    return c.home;
+  }
+  const e = c.r * U;
+  const spots = [{ x: e, y: c.y }, { x: W - e, y: c.y }, { x: c.x, y: e }, { x: c.x, y: H - e }];
+  return spots.sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y))[0];
+}
+
+/** Moves one baddie the way its kind does. */
+function steerBaddie(c, i, prey, dt, ramp) {
+  const d = difficulty();
+  const kind = BADDIES[c.kind];
+  let pace = d.chase * kind.pace * ramp * U;
+  let turn = d.turn * kind.turn;
+  let goal = prey.length ? prey[i % prey.length] : null;
+  if (c.kind === "thief") {
+    if (c.loot.length) {
+      goal = c.flee;
+      turn *= 2.5;
+    } else {
+      // The richest line of buddies is the one worth robbing.
+      goal = prey.find((p) => p.buddies.length > 0) || null;
+    }
+  }
+  if (!goal) {
+    c.heading += Math.sin(clock * 0.7 + i) * dt;
+    pace *= 0.4;
+    c.x += Math.cos(c.heading) * pace * dt;
+    c.y += Math.sin(c.heading) * pace * dt;
+    return;
+  }
+  // In a maze it heads for the next cell on the way, not straight at a wall.
+  const way = via(c, goal);
+  const dx = way.x - c.x;
+  const dy = way.y - c.y;
+  const distance = Math.hypot(dx, dy) || 1;
+  // It can only turn so fast, which is what lets a player get round it.
+  const want = wrap(Math.atan2(dy, dx) - c.heading);
+  c.heading += Math.max(-turn * dt, Math.min(turn * dt, want));
+  if (c.kind === "shooter" && way === goal) {
+    // It faces its prey, holds its range, and sidesteps round it.
+    const ax = dx / distance;
+    const ay = dy / distance;
+    const radial = Math.max(-1, Math.min(1, (distance - SHOOT_RANGE * U) / (10 * U)));
+    if (Math.random() < dt * 0.3) {
+      c.spin = -c.spin;
+    }
+    c.x += (ax * radial - ay * c.spin * 0.6) * pace * dt;
+    c.y += (ay * radial + ax * c.spin * 0.6) * pace * dt;
+    c.fire -= dt;
+    if (c.fire <= 0) {
+      c.fire = rand(2.4, 3.6) / ramp;
+      fireBolt(c, c.heading);
+      audio.sfx.bounce();
+    }
+    return;
+  }
+  if (c.kind === "boss") {
+    // Down to half its hits it is enraged: faster, and quicker with its tricks.
+    const rage = c.hp <= c.maxHp / 2;
+    if (rage) {
+      pace *= 1.4;
+    }
+    c.fire -= dt;
+    if (c.fire <= 0) {
+      c.fire = (rage ? 2.4 : 3.8) / ramp;
+      c.trick = ((c.trick || 0) + 1) % 3;
+      if (c.trick === 1 && chasers.length < 6) {
+        hatchMinis(c);
+        audio.sfx.growl();
+      } else if (c.trick === 2) {
+        // A fan of bolts straight at its prey.
+        for (let n = -2; n <= 2; n++) {
+          fireBolt(c, Math.atan2(goal.y - c.y, goal.x - c.x) + n * 0.2);
+        }
+        audio.sfx.bounce();
+      } else {
+        const turn = rand(0, Math.PI * 2);
+        for (let n = 0; n < 14; n++) {
+          fireBolt(c, turn + (n * Math.PI * 2) / 14);
+        }
+        audio.sfx.bounce();
+      }
+    }
+  }
+  if (c.kind === "spinner") {
+    c.whirl = wrap(c.whirl + dt * 1.2 * ramp * (c.hp <= c.maxHp / 2 ? 1.5 : 1));
+    c.fire -= dt;
+    if (c.fire <= 0) {
+      c.fire = 0.55;
+      fireBolt(c, c.whirl + Math.PI / 2);
+      fireBolt(c, c.whirl - Math.PI / 2);
+    }
+  }
+  if (c.kind === "warden") {
+    const rage = c.hp <= c.maxHp / 2;
+    c.fire -= dt;
+    if (c.fire <= 0) {
+      c.fire = (rage ? 2.2 : 3.2) / ramp;
+      // A ring with one gap in it, and no telling where the gap will be.
+      const gap = rand(0, Math.PI * 2);
+      for (let n = 0; n < 26; n++) {
+        const angle = (n * Math.PI * 2) / 26;
+        if (Math.abs(wrap(angle - gap)) > 0.42) {
+          fireBolt(c, angle);
+        }
+      }
+      audio.sfx.bounce();
+    }
+  }
+  if (c.kind === "worm") {
+    const left = c.maxTail ? c.tail.length / c.maxTail : 0;
+    pace *= 1.5 - 0.5 * left;
+    // It snakes from side to side as it comes.
+    c.heading += Math.sin(clock * 4) * 0.8 * dt;
+    c.fire -= dt;
+    if (c.fire <= 0) {
+      c.fire = (1.8 + 2 * left) / ramp;
+      const spread = c.tail.length ? 1 : 2;
+      for (let n = -spread; n <= spread; n++) {
+        fireBolt(c, c.heading + n * 0.22);
+      }
+      audio.sfx.bounce();
+    }
+  }
+  c.x += Math.cos(c.heading) * pace * dt;
+  c.y += Math.sin(c.heading) * pace * dt;
 }
 
 /**
@@ -692,12 +1473,22 @@ function nova(p) {
   }
   volley(p, angles);
   spend(p, NOVA_COST);
+  // And it burns up one of the power-ups that made it.
+  if (p.weapon) {
+    p.mods[p.weapon] -= 1;
+    if (!p.mods[p.weapon]) {
+      delete p.mods[p.weapon];
+      p.weapon = Object.keys(p.mods)[0] || null;
+      p.ammo = p.weapon ? p.ammo : 0;
+    }
+  }
   p.fierce = 0.6;
 }
 
 function updateWeapons(dt) {
   // Orbs turn up now and then, while someone with an avatar is playing.
   const wanted = settings.powerups === "on" && settings.play !== "poke";
+  const stocked = wanted && !inHub();
   if (!wanted) {
     pickups.length = 0;
   }
@@ -705,16 +1496,17 @@ function updateWeapons(dt) {
   for (const p of players.values()) {
     avatars += p.kind !== "touch" ? 1 : 0;
   }
-  if (wanted && avatars && pickups.length < 2) {
+  if (stocked && avatars && pickups.length < 2) {
     pickupWait -= dt;
     if (pickupWait <= 0) {
       pickupWait = rand(10, 18);
-      pickups.push({ kind: pick(Object.keys(WEAPONS)), x: rand(0.15, 0.85) * W, y: rand(0.2, 0.75) * H, age: 0, phase: rand(0, 6) });
+      pickups.push({ kind: pick(Object.keys(WEAPONS)), ...(nearSpot() || { x: rand(0.15, 0.85) * W, y: rand(0.2, 0.75) * H }), age: 0, phase: rand(0, 6) });
     }
   }
   for (let i = pickups.length - 1; i >= 0; i--) {
     const k = pickups[i];
-    k.age += dt;
+    // An orb a dungeon map put there waits to be found.
+    k.age += k.keep ? 0 : dt;
     if (k.age > PICKUP_LIFE) {
       pickups.splice(i, 1);
       continue;
@@ -741,7 +1533,6 @@ function updateWeapons(dt) {
     }
   }
 
-  const guard = difficulty().guard;
   for (let i = shots.length - 1; i >= 0; i--) {
     const q = shots[i];
     const owner = players.get(q.owner) || null;
@@ -768,6 +1559,15 @@ function updateWeapons(dt) {
         spent = true;
       }
     }
+    if (!spent && bounceOff(q, edge)) {
+      if (q.bounces > 0) {
+        q.bounces -= 1;
+        q.last = null;
+        audio.sfx.bounce();
+      } else {
+        spent = true;
+      }
+    }
     const stops = q.stops;
 
     for (let n = targets.length - 1; n >= 0 && !spent; n--) {
@@ -783,17 +1583,13 @@ function updateWeapons(dt) {
       const dx = q.x - c.x;
       const dy = q.y - c.y;
       const distance = Math.hypot(dx, dy) || 1;
-      if (c.age < 1 || distance >= (q.r + c.r) * U) {
+      if (c === q.last || c.age < 1 || distance >= (q.r + c.r) * U) {
         continue;
       }
       const side = Math.abs(wrap(Math.atan2(dy, dx) - c.heading));
-      const open =
-        q.pierce ||
-        guard === "none" ||
-        (guard === "front" && side > Math.PI / 3) ||
-        (guard === "back" && side > (Math.PI * 2) / 3);
-      if (open) {
-        killChaser(n, owner);
+      if (q.pierce || isOpen(c, side, Math.atan2(dy, dx))) {
+        q.last = c;
+        strike(n, owner, q.x, q.y);
         spent = !q.pierce;
       } else if (q.bounces > 0) {
         // Off the shield, and away to try again from another side.
@@ -805,6 +1601,21 @@ function updateWeapons(dt) {
         q.y = c.y + (dy / distance) * (q.r + c.r + 0.5) * U;
         audio.sfx.clang();
       } else {
+        spent = true;
+        audio.sfx.clang();
+      }
+    }
+    for (const c of chasers) {
+      // A dragon's tail: a shot takes off the tip, and stops at any other piece.
+      const n = spent || c.age < 1 ? -1 : wormTouch(c, q.x, q.y, q.r * U);
+      if (n < 0 || q.last === c.tail[n]) {
+        continue;
+      }
+      q.last = c.tail[n];
+      if (n === c.tail.length - 1 && c.tailSafe <= 0) {
+        popTail(c, owner);
+        spent = !q.pierce;
+      } else if (!q.pierce) {
         spent = true;
         audio.sfx.clang();
       }
@@ -836,7 +1647,7 @@ function updateWeapons(dt) {
         spent = true;
       }
     }
-    if (settings.pvp === "on" && !spent) {
+    if ((settings.pvp === "on" || settings.play === "versus") && !spent) {
       for (const p of players.values()) {
         if (p.id !== q.owner && canBeHurt(p) && Math.hypot(p.x - q.x, p.y - q.y) < (q.r + p.r) * U) {
           hurt(p, q.x, q.y, owner);
@@ -860,12 +1671,22 @@ function shove(x, y, reach, power) {
     const dx = c.x - x;
     const dy = c.y - y;
     const distance = Math.hypot(dx, dy) || 1;
+    if (c.kind === "armoured" && !c.cracked && power >= CRACK_POWER && distance < reach + c.r * U && c.age >= 1) {
+      c.cracked = true;
+      c.calm = 0;
+      audio.sfx.hit(3);
+      for (let n = 0; n < 30; n++) {
+        spark(c.x, c.y, 205 + rand(-15, 15), 70, rand(0.4, 1), rand(0.8, 1.8));
+      }
+    }
     if (distance < reach + c.r * U && c.calm <= 0 && c.age >= 1) {
-      const knock = (25 + power * 12) * U;
+      // A boss is barely moved, and shrugs off the next few blasts altogether.
+      const tough = BADDIES[c.kind].boss;
+      const knock = (25 + power * 12) * U * (tough ? 0.25 : 1);
       c.kx = (dx / distance) * knock;
       c.ky = (dy / distance) * knock;
-      c.stun = power > 2 ? 1.5 : 0.4;
-      c.calm = 1.2;
+      c.stun = (power > 2 ? 1.5 : 0.4) * (tough ? 0.25 : 1);
+      c.calm = tough ? 3 : 1.2;
     }
   }
   for (const h of drifters) {
@@ -877,32 +1698,44 @@ function shove(x, y, reach, power) {
       h.vy = dy / distance;
     }
   }
+  // And it snuffs out any bolt it reaches.
+  for (let i = bolts.length - 1; i >= 0; i--) {
+    const b = bolts[i];
+    if (Math.hypot(b.x - x, b.y - y) < reach) {
+      for (let n = 0; n < 8; n++) {
+        spark(b.x, b.y, 20, 30, rand(0.2, 0.5), rand(0.5, 1));
+      }
+      bolts.splice(i, 1);
+    }
+  }
 }
 
 function updateBaddies(dt) {
-  const want = danger();
   const d = difficulty();
-  chasers.length = Math.min(chasers.length, want.chasers);
+  const questing = settings.play === "quest";
+  // A quest sends its own baddies, and more spike balls the further it goes.
+  const want = questing
+    ? { chasers: 0, drifters: quest.over > 0 ? 0 : Math.min(4, Math.floor(quest.wave / 3)) }
+    : maze
+      ? // A dungeon keeps the baddies its map put there.
+        { chasers: settings.danger === "off" ? 0 : -1, drifters: settings.danger === "off" ? 0 : drifters.length }
+      : danger();
+  if (!questing && want.chasers === 0) {
+    chasers.length = 0;
+    bolts.length = 0;
+  }
   drifters.length = Math.min(drifters.length, want.drifters);
+  const ramp = questing ? Math.min(1.6, 1 + Math.max(0, quest.wave - 1) * 0.04) : 1;
 
   // Whoever is winning is chased first.
   const prey = [...players.values()].filter(canBeChased).sort((a, b) => score(b) - score(a));
-  if (chasers.length < want.chasers && prey.length) {
+  if (questing) {
+    updateQuest(dt);
+  } else if (chasers.length < want.chasers && prey.length) {
     chaserWait -= dt;
     if (chaserWait <= 0) {
       chaserWait = 7;
-      const spot = edgeSpot();
-      chasers.push({
-        x: spot.x,
-        y: spot.y,
-        heading: Math.atan2(H / 2 - spot.y, W / 2 - spot.x),
-        r: 5,
-        age: 0,
-        stun: 0,
-        calm: 0,
-        kx: 0,
-        ky: 0,
-      });
+      spawnBaddie(pick(MIX[settings.difficulty]));
       audio.sfx.growl();
     }
   }
@@ -915,8 +1748,24 @@ function updateBaddies(dt) {
   const drag = Math.exp(-dt * 3);
   for (let i = chasers.length - 1; i >= 0; i--) {
     const c = chasers[i];
+    if (c.doomed) {
+      killChaser(i, null);
+      continue;
+    }
+    if (c.down > 0) {
+      // A twin lying down stays down, whatever shoves it, until its time is up.
+      c.stun = Math.max(c.stun, c.down);
+      c.down -= dt;
+      if (c.down <= 0) {
+        c.hp = 2;
+        c.flinch = 1;
+        c.stun = 0;
+        audio.sfx.growl();
+      }
+    }
     c.age += dt;
     c.calm = Math.max(0, c.calm - dt);
+    c.flinch = Math.max(0, c.flinch - dt);
     if (c.stun > 0) {
       c.stun -= dt;
       c.x += c.kx * dt;
@@ -924,23 +1773,26 @@ function updateBaddies(dt) {
       c.kx *= drag;
       c.ky *= drag;
     } else if (c.age >= 1) {
-      let pace = d.chase * U;
-      const target = prey.length ? prey[i % prey.length] : null;
-      if (target) {
-        // It can only turn so fast, which is what lets a player get round it.
-        const turn = wrap(Math.atan2(target.y - c.y, target.x - c.x) - c.heading);
-        c.heading += Math.max(-d.turn * dt, Math.min(d.turn * dt, turn));
-      } else {
-        c.heading += Math.sin(clock * 0.7 + i) * dt;
-        pace *= 0.4;
-      }
-      c.x += Math.cos(c.heading) * pace * dt;
-      c.y += Math.sin(c.heading) * pace * dt;
+      steerBaddie(c, i, prey, dt, ramp);
     }
     const edge = c.r * U;
     c.x = Math.max(edge, Math.min(W - edge, c.x));
     c.y = Math.max(edge, Math.min(H - edge, c.y));
+    pushOut(c, edge);
+    if (c.tail.length) {
+      updateWorm(c, dt);
+    }
     if (c.age < 1) {
+      continue;
+    }
+    if (c.loot.length && Math.hypot(c.x - c.flee.x, c.y - c.flee.y) < 4 * U) {
+      // The thief got away, and what it took is gone.
+      chasers.splice(i, 1);
+      quest.gone += 1;
+      for (let n = 0; n < 16; n++) {
+        spark(c.x, c.y, 150, 40, rand(0.3, 0.8), rand(0.6, 1.4));
+      }
+      audio.sfx.fizzle();
       continue;
     }
     for (const p of players.values()) {
@@ -954,12 +1806,8 @@ function updateBaddies(dt) {
         // A dash finishes it, if it lands where the chaser isn't guarded:
         // anywhere on easy, not head-on on medium, only from behind on hard.
         const side = Math.abs(wrap(Math.atan2(dy, dx) - c.heading));
-        const open =
-          d.guard === "none" ||
-          (d.guard === "front" && side > Math.PI / 3) ||
-          (d.guard === "back" && side > (Math.PI * 2) / 3);
-        if (open) {
-          killChaser(i, p);
+        const open = isOpen(c, side, Math.atan2(dy, dx));
+        if (open && strike(i, p, p.x, p.y)) {
           break;
         }
         p.dash = 0;
@@ -970,8 +1818,23 @@ function updateBaddies(dt) {
         for (let n = 0; n < 12; n++) {
           spark((p.x + c.x) / 2, (p.y + c.y) / 2, 185, 45, rand(0.3, 0.6), rand(0.6, 1.2));
         }
-        audio.sfx.clang();
+        if (!open) {
+          audio.sfx.clang();
+        }
         rumble(p, 0.6, 0, 100);
+      } else if (c.kind === "thief") {
+        // It doesn't hurt: it takes the last two buddies in line and runs.
+        if (!c.loot.length && c.stun <= 0 && p.buddies.length && canBeHurt(p)) {
+          c.loot = p.buddies.splice(-2);
+          if (p.buddies.length < PARADE) {
+            p.paradeIn = 0;
+          }
+          p.safe = 1;
+          c.flee = nearestEdge(c);
+          floater("Hey!", p.x, p.y - p.r * 2 * U, 150, 5);
+          audio.sfx.ouch();
+          rumble(p, 0.8, 0.4, 200);
+        }
       } else if (c.stun <= 0 && canBeHurt(p)) {
         hurt(p, c.x, c.y);
         c.stun = 1.5;
@@ -981,6 +1844,24 @@ function updateBaddies(dt) {
     }
   }
 
+  // Baddies keep a little apart, so that two never hide as one.
+  for (let i = 0; i < chasers.length; i++) {
+    for (let j = i + 1; j < chasers.length; j++) {
+      const a = chasers[i];
+      const b = chasers[j];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const distance = Math.hypot(dx, dy);
+      const room = (a.r + b.r) * 0.9 * U;
+      if (a.age >= 1 && b.age >= 1 && distance < room && distance > 0.01) {
+        const push = ((room - distance) / 2) * Math.min(1, dt * 8);
+        a.x -= (dx / distance) * push;
+        a.y -= (dy / distance) * push;
+        b.x += (dx / distance) * push;
+        b.y += (dy / distance) * push;
+      }
+    }
+  }
   for (const h of drifters) {
     h.age += dt;
     h.x += h.vx * d.drift * U * dt;
@@ -990,6 +1871,7 @@ function updateBaddies(dt) {
     if (h.x > W - edge) { h.x = W - edge; h.vx = -Math.abs(h.vx); }
     if (h.y < edge) { h.y = edge; h.vy = Math.abs(h.vy); }
     if (h.y > H - edge) { h.y = H - edge; h.vy = -Math.abs(h.vy); }
+    bounceOff(h, edge);
     if (h.age < 1) {
       continue;
     }
@@ -1005,6 +1887,23 @@ function updateBaddies(dt) {
     }
   }
 
+  for (let i = bolts.length - 1; i >= 0; i--) {
+    const b = bolts[i];
+    b.life -= dt;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    let gone = b.life <= 0 || b.x < 0 || b.x > W || b.y < 0 || b.y > H || pushOut(b, BOLT_R * U) !== null;
+    for (const p of players.values()) {
+      if (!gone && canBeHurt(p) && Math.hypot(p.x - b.x, p.y - b.y) < (p.r + BOLT_R) * U) {
+        hurt(p, b.x, b.y);
+        gone = true;
+      }
+    }
+    if (gone) {
+      bolts.splice(i, 1);
+    }
+  }
+
   const slow = Math.exp(-dt * 2);
   for (let i = strays.length - 1; i >= 0; i--) {
     const b = strays[i];
@@ -1013,6 +1912,7 @@ function updateBaddies(dt) {
     b.vy = b.vy * slow + Math.sin(clock * 1.3 + b.phase) * 4 * U * dt;
     b.x = Math.max(3 * U, Math.min(W - 3 * U, b.x + b.vx * dt));
     b.y = Math.max(3 * U, Math.min(H - 3 * U, b.y + b.vy * dt));
+    pushOut(b, 2.3 * U);
     if (b.age > STRAY_LIFE) {
       strays.splice(i, 1);
       for (let n = 0; n < 10; n++) {
@@ -1024,10 +1924,10 @@ function updateBaddies(dt) {
       continue;
     }
     for (const p of players.values()) {
-      if (p.ko > 0 || Math.hypot(p.x - b.x, p.y - b.y) > (p.r + 2.5) * U) {
+      if (p.kind === "touch" || p.ko > 0 || Math.hypot(p.x - b.x, p.y - b.y) > (p.r + 2.5) * U) {
         continue;
       }
-      const owner = p.kind === "touch" ? crew : p;
+      const owner = p;
       owner.buddies.push({ x: b.x, y: b.y, hue: b.hue, phase: b.phase });
       if (owner.buddies.length >= PARADE && owner.paradeIn <= 0) {
         owner.paradeIn = 0.9;
@@ -1039,14 +1939,1152 @@ function updateBaddies(dt) {
   }
 }
 
+// ---------------------------------------------------------------- dungeon
+
+/**
+ * Moves a circle out of any wall it has sunk into, and says which way it was
+ * pushed, or null when it touched nothing. Outside a dungeon there are no walls.
+ */
+function pushOut(o, r) {
+  if (!maze) {
+    return null;
+  }
+  const t = TILE * U;
+  let nx = 0;
+  let ny = 0;
+  const x0 = Math.floor((o.x - r) / t);
+  const x1 = Math.floor((o.x + r) / t);
+  const y0 = Math.floor((o.y - r) / t);
+  const y1 = Math.floor((o.y + r) / t);
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      if (!isSolid(maze, tx, ty)) {
+        continue;
+      }
+      const dx = o.x - Math.max(tx * t, Math.min(tx * t + t, o.x));
+      const dy = o.y - Math.max(ty * t, Math.min(ty * t + t, o.y));
+      const distance = Math.hypot(dx, dy);
+      if (distance >= r) {
+        continue;
+      }
+      if (distance > 0.001) {
+        o.x += (dx / distance) * (r - distance);
+        o.y += (dy / distance) * (r - distance);
+        nx += dx / distance;
+        ny += dy / distance;
+      } else {
+        // Its middle is inside the wall: out by the nearest open side.
+        const sides = [
+          { x: -1, y: 0, far: o.x - tx * t },
+          { x: 1, y: 0, far: tx * t + t - o.x },
+          { x: 0, y: -1, far: o.y - ty * t },
+          { x: 0, y: 1, far: ty * t + t - o.y },
+        ].filter((side) => !isSolid(maze, tx + side.x, ty + side.y));
+        sides.sort((a, b) => a.far - b.far);
+        if (sides.length) {
+          o.x += sides[0].x * (sides[0].far + r);
+          o.y += sides[0].y * (sides[0].far + r);
+          nx += sides[0].x;
+          ny += sides[0].y;
+        }
+      }
+    }
+  }
+  return nx || ny ? { x: nx, y: ny } : null;
+}
+
+/** Turns back something that has run into a wall. It says whether one was hit. */
+function bounceOff(o, r) {
+  const hit = pushOut(o, r);
+  if (!hit) {
+    return false;
+  }
+  const length = Math.hypot(hit.x, hit.y) || 1;
+  const into = (o.vx * hit.x + o.vy * hit.y) / length;
+  if (into < 0) {
+    o.vx -= (2 * into * hit.x) / length;
+    o.vy -= (2 * into * hit.y) / length;
+  }
+  return true;
+}
+
+function mazeCell(o) {
+  return cellAt(maze, o.x / (TILE * U), o.y / (TILE * U));
+}
+
+/** Where to head for, to reach a goal: the goal, or in a maze the next cell on the way. */
+function via(o, goal) {
+  if (!maze) {
+    return goal;
+  }
+  const from = mazeCell(o);
+  const to = mazeCell(goal);
+  const next = from === to ? -1 : toward(maze, from, to);
+  if (next < 0) {
+    return goal;
+  }
+  const at = middle(maze, next);
+  return { x: at.x * TILE * U, y: at.y * TILE * U };
+}
+
+/** A spot in the open near the players, for something new to turn up at. Null outside a dungeon. */
+function nearSpot() {
+  if (!maze) {
+    return null;
+  }
+  const at = mazeCell(lead || { x: cam.x + VW / 2, y: cam.y + VH / 2 });
+  const walk = distances(maze, at);
+  let cx = at % maze.cols;
+  let cy = Math.floor(at / maze.cols);
+  for (let tries = 0; tries < 8; tries++) {
+    // Somewhere a few cells' walk away: not behind a locked door or a sealed wall.
+    const x = Math.max(0, Math.min(maze.cols - 1, (at % maze.cols) + Math.round(rand(-2.4, 2.4))));
+    const y = Math.max(0, Math.min(maze.rows - 1, Math.floor(at / maze.cols) + Math.round(rand(-1.4, 1.4))));
+    if (walk[y * maze.cols + x] >= 0 && walk[y * maze.cols + x] <= 5) {
+      cx = x;
+      cy = y;
+      break;
+    }
+  }
+  return { x: (cx * CELL + 3 + rand(-1.2, 1.2)) * TILE * U, y: (cy * CELL + 3 + rand(-1.2, 1.2)) * TILE * U };
+}
+
+/** A resized screen changes U, and so the size of the dungeon and all that is in it. */
+function rescale(k) {
+  if (!Number.isFinite(k) || k === 1) {
+    return;
+  }
+  const lists = [players.values(), chasers, drifters, targets, pickups, strays, shots, bolts, particles, floaters, rockets];
+  for (const list of lists) {
+    for (const o of list) {
+      o.x *= k;
+      o.y *= k;
+      for (const b of [...(o.buddies || []), ...(o.tail || [])]) {
+        b.x *= k;
+        b.y *= k;
+      }
+      if (o.home) {
+        o.home = { x: o.home.x * k, y: o.home.y * k };
+      }
+    }
+  }
+  if (bank) {
+    bank.x *= k;
+    bank.y *= k;
+  }
+  cam.x *= k;
+  cam.y *= k;
+}
+
+function emptyWorld() {
+  for (const list of [chasers, drifters, targets, pickups, strays, shots, bolts, rockets]) {
+    list.length = 0;
+  }
+  bank = null;
+}
+
+function unlocked() {
+  let top = 1;
+  for (let level = 1; level < LEVELS; level++) {
+    if (dungeon.stars[level] > 0) {
+      top = level + 1;
+    }
+  }
+  return top;
+}
+
+/** Opens a level's maze, or with 0 the map room: beside a level's door, if one is given. */
+function loadDungeon(level, from = 0) {
+  maze = level ? buildLevel(level) : buildHub();
+  const t = TILE * U;
+  W = maze.tw * t;
+  H = maze.th * t;
+  emptyWorld();
+  dungeon.level = level;
+  dungeon.gems = 0;
+  dungeon.kos = 0;
+  dungeon.secrets = 0;
+  dungeon.keys = new Set();
+  dungeon.done = 0;
+  syncTheme();
+  dungeon.homeHold = 0;
+  dungeon.homeArmed = false;
+  for (const gem of maze.gems) {
+    gem.taken = false;
+  }
+  for (const spot of maze.spikes) {
+    const angle = rand(0, Math.PI * 2);
+    drifters.push({ x: spot.x * t, y: spot.y * t, vx: Math.cos(angle), vy: Math.sin(angle), r: 3.6, age: 0, phase: rand(0, 6) });
+  }
+  for (const orb of maze.orbs) {
+    pickups.push({ kind: orb.kind, x: orb.x * t, y: orb.y * t, age: 1, keep: true, phase: rand(0, 6) });
+  }
+  const door = maze.doors.find((d) => d.level === from);
+  const at = door ? { x: door.x, y: door.y + (door.y < 8 ? 2.5 : -2.5) } : maze.start;
+  let n = 0;
+  for (const p of players.values()) {
+    if (p.kind === "touch") {
+      continue;
+    }
+    p.x = at.x * t + Math.cos(n * 2.4) * Math.min(n, 3) * 3 * U;
+    p.y = at.y * t + Math.sin(n * 2.4) * Math.min(n, 3) * 3 * U;
+    n += 1;
+    p.vx = 0;
+    p.vy = 0;
+    p.dash = 0;
+    p.bubble = false;
+    p.away = 0;
+    p.ko = 0;
+    p.safe = SAFE_AFTER;
+    for (const b of p.buddies) {
+      b.x = p.x;
+      b.y = p.y;
+    }
+  }
+  lead = null;
+  cam.x = Math.max(0, Math.min(W - VW, at.x * t - VW / 2));
+  cam.y = Math.max(0, Math.min(H - VH, at.y * t - VH / 2));
+  if (level) {
+    audio.say(`Level ${level}`, { urgent: true });
+  }
+}
+
+/** Back to a world the size of the screen. */
+function leaveDungeon() {
+  for (const p of players.values()) {
+    if (p.kind !== "touch") {
+      p.x = rand(0.3, 0.7) * VW;
+      p.y = rand(0.3, 0.7) * VH;
+      p.bubble = false;
+      p.buddies = [];
+    }
+  }
+  maze = null;
+  lead = null;
+  cam.x = 0;
+  cam.y = 0;
+  W = VW;
+  H = VH;
+  emptyWorld();
+  dungeon.result = null;
+  syncTheme();
+}
+
+/** A straggler, or a player knocked out, is put in a bubble that floats to the others. */
+function bubbleUp(p) {
+  p.bubble = true;
+  p.ko = 0;
+  p.bubbleAge = 0;
+  p.away = 0;
+  p.charge = 0;
+  p.dash = 0;
+  p.strike = 0;
+  p.vx = 0;
+  p.vy = 0;
+  letGo(p);
+  audio.sfx.chargeEnd(p.id);
+  audio.sfx.bounce();
+}
+
+function popBubble(p) {
+  if (!p.bubble || p.bubbleAge < 0.6) {
+    return;
+  }
+  p.bubble = false;
+  p.away = 0;
+  p.safe = SAFE_AFTER;
+  p.boing = 1;
+  audio.sfx.pop(popStep++);
+  audio.sfx.wake();
+  for (let i = 0; i < 26; i++) {
+    spark(p.x, p.y, 195 + rand(-15, 15), 60, rand(0.4, 1), rand(0.8, 1.8));
+  }
+}
+
+/** A bubble drifts over the walls to whoever is in front, and bobs beside them. */
+function floatBubble(p, dt) {
+  p.bubbleAge += dt;
+  if (!lead || lead === p) {
+    return;
+  }
+  const dx = lead.x - p.x;
+  const dy = lead.y - 9 * U - p.y;
+  const distance = Math.hypot(dx, dy) || 1;
+  const pace = Math.min(70 * U, distance * 2);
+  p.x += (dx / distance) * pace * dt + Math.cos(clock * 2 + p.hue) * 3 * U * dt;
+  p.y += (dy / distance) * pace * dt + Math.sin(clock * 3 + p.hue) * 3 * U * dt;
+}
+
+/** Who the screen follows: of those steering, whoever is nearest the way out. */
+function pickLead() {
+  const bodies = [...players.values()].filter((p) => p.kind !== "touch" && !p.bubble);
+  const steering = bodies.filter((p) => !p.auto && !p.asleep);
+  const pool = steering.length ? steering : bodies;
+  if (!pool.length) {
+    return null;
+  }
+  const keep = pool.includes(lead) ? lead : pool[0];
+  if (!maze.exit) {
+    return keep;
+  }
+  const far = distances(maze, cellAt(maze, maze.exit.x, maze.exit.y));
+  let best = keep;
+  for (const p of pool) {
+    // It takes a clear two cells' start to take the lead from someone.
+    if (far[mazeCell(p)] < far[mazeCell(best)] - (best === keep ? 1 : 0)) {
+      best = p;
+    }
+  }
+  return best;
+}
+
+/** Keeps the best of each thing a level has been finished with, for the map room to show. */
+function saveStars(level, stars, result) {
+  const was = dungeon.detail[level] || { gems: 0, secrets: 0, clean: false };
+  dungeon.stars[level] = Math.max(stars, dungeon.stars[level] || 0);
+  dungeon.detail[level] = {
+    gems: Math.max(was.gems, result.gems),
+    total: result.total,
+    secrets: Math.max(was.secrets, result.secrets),
+    hidden: result.hidden,
+    clean: was.clean || result.kos === 0,
+  };
+  try {
+    localStorage.setItem(DUNGEON_STORE, JSON.stringify({ stars: dungeon.stars, detail: dungeon.detail }));
+  } catch {
+    // Not saved; the stars still count for this visit.
+  }
+}
+
+/** Someone reached the way out: a star for that, one for every gem, one if nobody was knocked out. */
+function finishLevel() {
+  const total = maze.gems.length;
+  const stars = 1 + (dungeon.gems >= total ? 1 : 0) + (dungeon.kos === 0 ? 1 : 0);
+  dungeon.result = { level: dungeon.level, stars, gems: dungeon.gems, total, kos: dungeon.kos, secrets: dungeon.secrets, hidden: maze.treasures.length };
+  dungeon.done = 6;
+  saveStars(dungeon.level, stars, dungeon.result);
+  chasers.length = 0;
+  drifters.length = 0;
+  bolts.length = 0;
+  audio.sfx.fanfare();
+  audio.say("Hooray!", { queue: true });
+  for (const p of players.values()) {
+    rumble(p, 1, 1, 600);
+    if (p.bubble) {
+      p.bubbleAge = 1;
+      popBubble(p);
+    }
+  }
+}
+
+function updateDungeon(dt) {
+  if (!maze) {
+    return;
+  }
+  const t = TILE * U;
+  lead = pickLead();
+  const live = [...players.values()].filter((p) => p.kind !== "touch" && !p.bubble);
+
+  // The screen follows the players who are steering, and never loses the one in front.
+  if (lead) {
+    const group = live.filter((p) => !p.auto && !p.asleep);
+    const crowd = group.length ? group : [lead];
+    let x = 0;
+    let y = 0;
+    for (const p of crowd) {
+      x += p.x / crowd.length;
+      y += p.y / crowd.length;
+    }
+    const margin = 22 * U;
+    x = Math.max(lead.x - VW / 2 + margin, Math.min(lead.x + VW / 2 - margin, (x + lead.x) / 2));
+    y = Math.max(lead.y - VH / 2 + margin, Math.min(lead.y + VH / 2 - margin, (y + lead.y) / 2));
+    const ease = 1 - Math.exp(-dt * 5);
+    cam.x += (x - VW / 2 - cam.x) * ease;
+    cam.y += (y - VH / 2 - cam.y) * ease;
+  }
+  // A map smaller than the screen sits in the middle of it.
+  cam.x = W > VW ? Math.max(0, Math.min(W - VW, cam.x)) : (W - VW) / 2;
+  cam.y = H > VH ? Math.max(0, Math.min(H - VH, cam.y)) : (H - VH) / 2;
+
+  for (const p of players.values()) {
+    if (p.kind === "touch") {
+      continue;
+    }
+    if (p.bubble) {
+      // Without anyone to pop it, a bubble pops itself. Otherwise a touch does it.
+      if (!live.length) {
+        p.bubbleAge = 1;
+        popBubble(p);
+      } else if (live.some((q) => q.ko <= 0 && Math.hypot(q.x - p.x, q.y - p.y) < (q.r + p.r + 2) * U)) {
+        popBubble(p);
+      }
+      continue;
+    }
+    // Anyone left off the screen is fetched in a bubble.
+    const off = p.x < cam.x - 2 * U || p.x > cam.x + VW + 2 * U || p.y < cam.y - 2 * U || p.y > cam.y + VH + 2 * U;
+    p.away = off && p !== lead ? p.away + dt : 0;
+    if (p.away > AWAY_AFTER) {
+      bubbleUp(p);
+    }
+  }
+
+  if (dungeon.done > 0) {
+    dungeon.done -= dt;
+    if (dungeon.done <= 0) {
+      const from = dungeon.level;
+      loadDungeon(0, from);
+    }
+    return;
+  }
+  const steering = live.filter((p) => !p.auto && !p.asleep && p.ko <= 0);
+
+  // The map room: standing at a door that's open goes in.
+  for (const door of maze.doors) {
+    const open = door.level <= unlocked();
+    const there = open && steering.some((p) => Math.hypot(p.x - door.x * t, p.y - door.y * t) < 6 * U);
+    door.hold = there ? (door.hold || 0) + dt : 0;
+    if (door.hold > 1) {
+      dungeon.result = null;
+      loadDungeon(door.level);
+      return;
+    }
+  }
+  // The shop: standing on something a player can afford buys it.
+  for (const entry of maze.shop) {
+    const buyer = steering.find((p) => Math.hypot(p.x - entry.x * t, p.y - entry.y * t) < 5 * U);
+    const can = buyer && scoring() && buyer.points >= entry.cost && (entry.item === "orb" || !buyer.perks[entry.item]);
+    entry.hold = can ? (entry.hold || 0) + dt : 0;
+    entry.buyer = buyer || null;
+    if (entry.hold > 1.2) {
+      entry.hold = 0;
+      buyer.points -= entry.cost;
+      if (entry.item === "orb") {
+        pickups.push({ kind: pick(Object.keys(WEAPONS)), x: buyer.x, y: buyer.y, age: 1, phase: rand(0, 6) });
+      } else {
+        buyer.perks[entry.item] = true;
+        buyer.shield = buyer.perks.shield ? 1 : 0;
+        audio.sfx.powerup();
+      }
+      saveLedger(buyer);
+      buyer.boing = 1;
+      floater(entry.name, buyer.x, buyer.y - buyer.r * 2 * U, GOLD_HUE, 5);
+      rumble(buyer, 0.5, 1, 250);
+    }
+  }
+  if (!dungeon.level) {
+    return;
+  }
+
+  for (const key of maze.keys) {
+    if (!key.taken && live.some((p) => Math.hypot(p.x - key.x * t, p.y - key.y * t) < (p.r + 2.5) * U)) {
+      key.taken = true;
+      dungeon.keys.add(key.colour);
+      audio.sfx.powerup();
+      floater("Key!", key.x * t, key.y * t, KEY_HUES[key.colour], 6);
+      for (let i = 0; i < 24; i++) {
+        spark(key.x * t, key.y * t, KEY_HUES[key.colour] + rand(-15, 15), 55, rand(0.4, 1), rand(0.7, 1.6));
+      }
+    }
+  }
+  for (const barrier of maze.barriers) {
+    // A door opens to anyone, once its key is found.
+    const near = !barrier.open && barrier.kind !== "crack" && live.some((p) => Math.hypot(p.x - barrier.x * t, p.y - barrier.y * t) < 10 * U);
+    if (near && barrier.kind === "door" && dungeon.keys.has(barrier.colour)) {
+      openBarrier(barrier, KEY_HUES[barrier.colour]);
+    } else if (near) {
+      hint(barrier.kind === "door" ? "Find the key" : "Find the switch", barrier.x * t, barrier.y * t, barrier.kind === "door" ? KEY_HUES[barrier.colour] : 190);
+    }
+  }
+  for (const plate of maze.plates) {
+    // A gate is open while someone stands on its switch, and for a short run after.
+    const pressed = [...players.values()].some((p) => p.kind !== "touch" && !p.bubble && Math.hypot(p.x - plate.x * t, p.y - plate.y * t) < 4.5 * U);
+    if (pressed) {
+      plate.left = plate.time;
+      if (!plate.barrier.open) {
+        openBarrier(plate.barrier, 190);
+      }
+    } else if (plate.left > 0) {
+      plate.left -= dt;
+      if (plate.left <= 0) {
+        setBarrier(maze, plate.barrier, false);
+        audio.sfx.clang();
+      }
+    }
+    plate.pressed = pressed;
+  }
+  for (const treasure of maze.treasures) {
+    const finder = treasure.taken ? null : live.find((p) => Math.hypot(p.x - treasure.x * t, p.y - treasure.y * t) < (p.r + 3) * U);
+    if (finder) {
+      treasure.taken = true;
+      dungeon.secrets += 1;
+      award(finder, 25);
+      audio.sfx.gold();
+      rumble(finder, 0.6, 1, 300);
+      floater("Secret!", treasure.x * t, treasure.y * t, GOLD_HUE, 7);
+      for (let i = 0; i < 40; i++) {
+        spark(treasure.x * t, treasure.y * t, GOLD_HUE + rand(-10, 10), 75, rand(0.5, 1.3), rand(0.8, 2));
+      }
+    }
+  }
+  for (const gem of maze.gems) {
+    const taker = gem.taken ? null : live.find((p) => Math.hypot(p.x - gem.x * t, p.y - gem.y * t) < (p.r + 2.5) * U);
+    if (taker) {
+      gem.taken = true;
+      dungeon.gems += 1;
+      award(taker, 3);
+      audio.sfx.sparkle();
+      rumble(taker, 0.3, 0.8, 120);
+      for (let i = 0; i < 24; i++) {
+        spark(gem.x * t, gem.y * t, 190 + rand(-20, 20), 55, rand(0.4, 1), rand(0.7, 1.6));
+      }
+      floater(`${dungeon.gems}/${maze.gems.length}`, gem.x * t, gem.y * t, 190, 5);
+    }
+  }
+  // Baddies sleep in their dens until someone comes near.
+  for (const den of maze.dens) {
+    if (settings.danger !== "off" && !den.awake && live.some((p) => Math.hypot(p.x - den.x * t, p.y - den.y * t) < 70 * U)) {
+      den.awake = true;
+      const c = spawnBaddie(den.kind, den.x * t, den.y * t);
+      c.age = 0;
+      c.home = { x: den.x * t, y: den.y * t };
+      if (c.twin) {
+        c.twin.age = 0;
+        c.twin.home = c.home;
+      }
+      if (BOSS_NAMES[den.kind]) {
+        audio.say(BOSS_NAMES[den.kind], { urgent: true });
+      }
+      audio.sfx.growl();
+    }
+  }
+  // The way home: standing on the start again, after having left it.
+  const home = steering.some((p) => Math.hypot(p.x - maze.start.x * t, p.y - maze.start.y * t) < 5 * U);
+  dungeon.homeArmed ||= steering.length > 0 && !home;
+  dungeon.homeHold = home && dungeon.homeArmed ? dungeon.homeHold + dt : 0;
+  if (dungeon.homeHold > 1.5) {
+    loadDungeon(0, dungeon.level);
+    return;
+  }
+  if (exitSealed() && live.some((p) => Math.hypot(p.x - maze.exit.x * t, p.y - maze.exit.y * t) < 9 * U)) {
+    hint("Beat the boss first", maze.exit.x * t, maze.exit.y * t - 7 * U, 355);
+  }
+  if (!exitSealed() && live.some((p) => p.ko <= 0 && Math.hypot(p.x - maze.exit.x * t, p.y - maze.exit.y * t) < 5.5 * U)) {
+    finishLevel();
+  }
+}
+
+/** A word of help where it is needed, no more than one every couple of seconds. */
+function hint(text, x, y, hue) {
+  if (hintWait <= 0) {
+    hintWait = 2.5;
+    floater(text, x, y, hue, 4.5);
+  }
+}
+
+function openBarrier(barrier, hue) {
+  const t = TILE * U;
+  setBarrier(maze, barrier, true);
+  audio.sfx.squash();
+  for (let i = 0; i < 40; i++) {
+    spark((barrier.x0 + rand(0, barrier.w)) * t, (barrier.y0 + rand(0, barrier.h)) * t, hue + rand(-15, 15), 60, rand(0.4, 1.1), rand(0.8, 1.8));
+  }
+}
+
+/** What a burst does to the maze: any burst clears vines, and a full one breaks cracked walls. */
+function blastMaze(x, y, reach, power) {
+  const t = TILE * U;
+  for (const patch of maze.patches) {
+    if (patch.kind === "vine" && !patch.gone && Math.hypot(patch.x * t - x, patch.y * t - y) < reach + t) {
+      patch.gone = true;
+      for (let i = 0; i < 20; i++) {
+        spark((patch.x0 + rand(0, patch.w)) * t, (patch.y0 + rand(0, patch.h)) * t, 120 + rand(-20, 20), 40, rand(0.4, 0.9), rand(0.7, 1.5));
+      }
+    }
+  }
+  for (const barrier of maze.barriers) {
+    if (power < CRACK_POWER && barrier.kind === "crack" && !barrier.open && Math.hypot(barrier.x * t - x, barrier.y * t - y) < reach + t) {
+      hint("Needs a full charge!", barrier.x * t, barrier.y * t, 30);
+    }
+  }
+  if (power < CRACK_POWER) {
+    return;
+  }
+  for (const barrier of maze.barriers) {
+    if (barrier.kind === "crack" && !barrier.open && Math.hypot(barrier.x * t - x, barrier.y * t - y) < reach + t) {
+      openBarrier(barrier, 30);
+      audio.sfx.hit(4);
+    }
+  }
+}
+
+/** The hazard a player is standing on, if any. */
+function hazardUnder(p) {
+  const patch = patchAt(maze, p.x / (TILE * U), p.y / (TILE * U));
+  return patch && !patch.gone ? patch : null;
+}
+
+/** Four seconds to a geyser's round: quiet, then bubbling, then up it goes. */
+function geyserBeat(patch) {
+  return (clock + patch.phase) % 4;
+}
+
+function standOn(p, patch, dt) {
+  const t = TILE * U;
+  if (patch.kind === "current") {
+    p.x += patch.dx * 34 * U * dt;
+    p.y += patch.dy * 34 * U * dt;
+  } else if (patch.kind === "well") {
+    // It pulls toward its middle, and it takes a steady push to get out.
+    const dx = patch.x * t - p.x;
+    const dy = patch.y * t - p.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance > U) {
+      p.x += (dx / distance) * 26 * U * dt;
+      p.y += (dy / distance) * 26 * U * dt;
+    }
+  } else if (patch.kind === "vine") {
+    if (p.dash > 0) {
+      p.vx *= 0.4;
+      p.vy *= 0.4;
+    }
+  } else if (patch.kind === "lava" || (patch.kind === "geyser" && geyserBeat(patch) > 3.4)) {
+    // Only a dash gets across without a scorching; the blow knocks a player onward.
+    if (canBeHurt(p)) {
+      hurt(p, p.x - p.faceX * U, p.y - p.faceY * U);
+    }
+  }
+}
+
+function drawPatches(t) {
+  for (const patch of maze.patches) {
+    const x = patch.x0 * t;
+    const y = patch.y0 * t;
+    const w = patch.w * t;
+    const h = patch.h * t;
+    if (patch.gone || x > cam.x + VW || y > cam.y + VH || x + w < cam.x || y + h < cam.y) {
+      continue;
+    }
+    const cx = patch.x * t;
+    const cy = patch.y * t;
+    if (patch.kind === "lava") {
+      g.fillStyle = `hsla(14, 100%, ${46 + 6 * Math.sin(clock * 3 + patch.phase)}%, 0.8)`;
+      g.fillRect(x, y, w, h);
+      for (let n = 0; n < 4; n++) {
+        const beat = (clock * 0.7 + patch.phase + n * 0.37) % 1;
+        g.beginPath();
+        g.arc(x + w * (0.2 + 0.2 * n), y + h * (0.25 + 0.5 * ((n * 0.61 + patch.phase) % 1)), beat * 1.6 * U, 0, Math.PI * 2);
+        g.fillStyle = `hsla(45, 100%, 65%, ${0.7 * (1 - beat)})`;
+        g.fill();
+      }
+    } else if (patch.kind === "ice") {
+      g.fillStyle = "hsla(195, 90%, 82%, 0.28)";
+      g.fillRect(x, y, w, h);
+      g.beginPath();
+      for (let n = 0; n < 3; n++) {
+        g.moveTo(x + w * (0.15 + n * 0.3), y + h * 0.2);
+        g.lineTo(x + w * (0.3 + n * 0.3), y + h * 0.05);
+        g.moveTo(x + w * (0.1 + n * 0.3), y + h * 0.9);
+        g.lineTo(x + w * (0.3 + n * 0.3), y + h * 0.7);
+      }
+      g.lineWidth = 0.3 * U;
+      g.strokeStyle = "rgba(255, 255, 255, 0.5)";
+      g.stroke();
+    } else if (patch.kind === "current") {
+      g.fillStyle = "hsla(200, 100%, 60%, 0.2)";
+      g.fillRect(x, y, w, h);
+      // Arrowheads that run the way it flows.
+      g.beginPath();
+      for (let n = 0; n < 3; n++) {
+        const along = ((clock * 0.8 + n / 3) % 1) - 0.5;
+        const ax = cx + patch.dx * along * w * 0.8;
+        const ay = cy + patch.dy * along * h * 0.8;
+        g.moveTo(ax - patch.dx * 1.5 * U - patch.dy * 2.4 * U, ay - patch.dy * 1.5 * U - patch.dx * 2.4 * U);
+        g.lineTo(ax, ay);
+        g.lineTo(ax - patch.dx * 1.5 * U + patch.dy * 2.4 * U, ay - patch.dy * 1.5 * U + patch.dx * 2.4 * U);
+      }
+      g.lineWidth = 0.5 * U;
+      g.strokeStyle = "hsla(190, 100%, 80%, 0.7)";
+      g.stroke();
+    } else if (patch.kind === "vine") {
+      g.fillStyle = "hsla(125, 70%, 30%, 0.4)";
+      g.fillRect(x, y, w, h);
+      g.beginPath();
+      for (let n = 0; n < 6; n++) {
+        const vx = x + w * ((n * 0.37 + patch.phase * 0.25) % 1);
+        const vy = y + h * ((n * 0.53 + patch.phase * 0.4) % 1);
+        g.moveTo(vx + 2.2 * U, vy);
+        g.arc(vx, vy, 2.2 * U, 0, Math.PI * 1.4);
+      }
+      g.lineWidth = 0.5 * U;
+      g.strokeStyle = "hsla(120, 80%, 55%, 0.85)";
+      g.stroke();
+    } else if (patch.kind === "well") {
+      g.fillStyle = "hsla(270, 90%, 40%, 0.22)";
+      g.fillRect(x, y, w, h);
+      for (let n = 0; n < 3; n++) {
+        g.beginPath();
+        g.arc(cx, cy, (2 + n * 2.6) * U, -clock * (3 - n) + n, -clock * (3 - n) + n + Math.PI * 1.2);
+        g.lineWidth = 0.45 * U;
+        g.strokeStyle = `hsla(${275 + n * 20}, 100%, 72%, 0.75)`;
+        g.stroke();
+      }
+    } else if (patch.kind === "geyser") {
+      const beat = geyserBeat(patch);
+      g.beginPath();
+      g.arc(cx, cy, w * 0.5, 0, Math.PI * 2);
+      g.fillStyle = "hsl(265, 30%, 6%)";
+      g.fill();
+      g.lineWidth = 0.4 * U;
+      g.strokeStyle = `hsla(${(clock * 60 + patch.phase * 90) % 360}, 90%, 60%, 0.7)`;
+      g.stroke();
+      if (beat > 3.4) {
+        g.beginPath();
+        g.arc(cx, cy, w * (0.5 + 0.12 * Math.sin(clock * 40)), 0, Math.PI * 2);
+        g.fillStyle = "hsla(285, 100%, 70%, 0.85)";
+        g.fill();
+        spark(cx, cy, 285 + rand(-40, 40), 60, rand(0.3, 0.6), rand(0.6, 1.4));
+      } else if (beat > 2.4) {
+        // Bubbles, faster and bigger, give fair warning.
+        for (let n = 0; n < 3; n++) {
+          const pop = (clock * (2 + beat) + n / 3) % 1;
+          g.beginPath();
+          g.arc(cx + Math.cos(n * 2.1) * w * 0.22, cy + Math.sin(n * 2.1) * w * 0.22, pop * 1.4 * U, 0, Math.PI * 2);
+          g.strokeStyle = `hsla(285, 100%, 75%, ${1 - pop})`;
+          g.stroke();
+        }
+      }
+    }
+  }
+}
+
+function drawFittings(t) {
+  // Doors, cracked walls and gates, over the wall they stand in.
+  for (const barrier of maze.barriers) {
+    if (barrier.open) {
+      continue;
+    }
+    const x = barrier.x0 * t;
+    const y = barrier.y0 * t;
+    const w = barrier.w * t;
+    const h = barrier.h * t;
+    if (barrier.kind === "door") {
+      const hue = KEY_HUES[barrier.colour];
+      g.fillStyle = `hsl(${hue}, 80%, 35%)`;
+      g.fillRect(x, y, w, h);
+      g.lineWidth = 0.5 * U;
+      g.strokeStyle = `hsl(${hue}, 100%, 68%)`;
+      g.strokeRect(x + 0.6 * U, y + 0.6 * U, w - 1.2 * U, h - 1.2 * U);
+      g.beginPath();
+      g.arc(x + w / 2, y + h / 2, 1.2 * U, 0, Math.PI * 2);
+      g.fillStyle = "#0b0720";
+      g.fill();
+    } else if (barrier.kind === "crack") {
+      g.beginPath();
+      for (let n = 0; n < 3; n++) {
+        const along = (n + 0.5) / 3;
+        const sx = x + (w > h ? w * along : w * 0.5);
+        const sy = y + (w > h ? h * 0.5 : h * along);
+        g.moveTo(sx - 2 * U, sy - 2.4 * U);
+        g.lineTo(sx + 0.6 * U, sy - 0.6 * U);
+        g.lineTo(sx - 0.8 * U, sy + 0.6 * U);
+        g.lineTo(sx + 2 * U, sy + 2.4 * U);
+      }
+      g.lineWidth = 0.45 * U;
+      g.strokeStyle = "rgba(0, 0, 0, 0.75)";
+      g.stroke();
+    } else {
+      g.fillStyle = "rgba(0, 0, 0, 0.55)";
+      g.fillRect(x, y, w, h);
+      g.beginPath();
+      for (let n = 0; n < 5; n++) {
+        const along = (n + 0.5) / 5;
+        if (w > h) {
+          g.moveTo(x + w * along, y);
+          g.lineTo(x + w * along, y + h);
+        } else {
+          g.moveTo(x, y + h * along);
+          g.lineTo(x + w, y + h * along);
+        }
+      }
+      g.lineWidth = 0.7 * U;
+      g.strokeStyle = "hsla(190, 60%, 80%, 0.9)";
+      g.stroke();
+    }
+  }
+  for (const plate of maze.plates) {
+    const x = plate.x * t;
+    const y = plate.y * t;
+    g.beginPath();
+    g.arc(x, y, 4 * U, 0, Math.PI * 2);
+    g.fillStyle = plate.pressed ? "hsla(190, 100%, 70%, 0.6)" : "hsla(190, 60%, 70%, 0.18)";
+    g.fill();
+    g.lineWidth = 0.5 * U;
+    g.strokeStyle = "hsla(190, 80%, 80%, 0.9)";
+    g.stroke();
+    if (plate.left > 0 && !plate.pressed) {
+      // How long the gate will stay open.
+      g.beginPath();
+      g.arc(x, y, 5 * U, -Math.PI / 2, -Math.PI / 2 + (plate.left / plate.time) * Math.PI * 2);
+      g.lineWidth = 0.7 * U;
+      g.strokeStyle = "#fff";
+      g.stroke();
+    }
+  }
+  for (const key of maze.keys) {
+    if (!key.taken) {
+      drawKey(key.x * t, key.y * t + Math.sin(clock * 3) * 0.5 * U, 1.5 * U, KEY_HUES[key.colour]);
+    }
+  }
+  for (const treasure of maze.treasures) {
+    if (!treasure.taken) {
+      starPath(treasure.x * t, treasure.y * t, 3.2 * U * (1 + 0.08 * Math.sin(clock * 5)), clock);
+      g.fillStyle = `hsl(${GOLD_HUE}, 100%, 62%)`;
+      g.fill();
+      g.lineWidth = 0.35 * U;
+      g.strokeStyle = "#fff";
+      g.stroke();
+    }
+  }
+}
+
+function drawKey(x, y, r, hue) {
+  g.lineWidth = r * 0.5;
+  g.lineCap = "round";
+  g.strokeStyle = `hsl(${hue}, 100%, 65%)`;
+  g.beginPath();
+  g.arc(x - r, y, r * 0.8, 0, Math.PI * 2);
+  g.moveTo(x - r * 0.2, y);
+  g.lineTo(x + r * 1.8, y);
+  g.lineTo(x + r * 1.8, y + r * 0.8);
+  g.moveTo(x + r * 1.1, y);
+  g.lineTo(x + r * 1.1, y + r * 0.6);
+  g.stroke();
+}
+
+/** A boss keeps the way out shut until it is beaten. */
+function exitSealed() {
+  return settings.danger !== "off" && (maze.dens.some((den) => BADDIES[den.kind].boss && !den.awake) || chasers.some((c) => BADDIES[c.kind].boss));
+}
+
+function drawMaze() {
+  if (!maze) {
+    return;
+  }
+  const t = TILE * U;
+  const hue = theme().hues[1];
+  const x0 = Math.max(0, Math.floor(cam.x / t));
+  const x1 = Math.min(maze.tw - 1, Math.floor((cam.x + VW) / t));
+  const y0 = Math.max(0, Math.floor(cam.y / t));
+  const y1 = Math.min(maze.th - 1, Math.floor((cam.y + VH) / t));
+  drawPatches(t);
+  g.fillStyle = `hsla(${hue}, 45%, 20%, 0.92)`;
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      if (isSolid(maze, tx, ty)) {
+        g.fillRect(tx * t - 0.5, ty * t - 0.5, t + 1, t + 1);
+      }
+    }
+  }
+  // A bright line wherever wall meets floor.
+  g.beginPath();
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      if (!isSolid(maze, tx, ty)) {
+        continue;
+      }
+      if (!isSolid(maze, tx - 1, ty)) { g.moveTo(tx * t, ty * t); g.lineTo(tx * t, ty * t + t); }
+      if (!isSolid(maze, tx + 1, ty)) { g.moveTo(tx * t + t, ty * t); g.lineTo(tx * t + t, ty * t + t); }
+      if (!isSolid(maze, tx, ty - 1)) { g.moveTo(tx * t, ty * t); g.lineTo(tx * t + t, ty * t); }
+      if (!isSolid(maze, tx, ty + 1)) { g.moveTo(tx * t, ty * t + t); g.lineTo(tx * t + t, ty * t + t); }
+    }
+  }
+  g.lineWidth = 0.5 * U;
+  g.lineCap = "round";
+  g.strokeStyle = color(hue, 0.9);
+  g.stroke();
+
+  drawFittings(t);
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  // The shop's wares, each with its price.
+  for (const entry of maze.shop) {
+    const x = entry.x * t;
+    const y = entry.y * t;
+    // A tick for what whoever is standing there, or else whoever is in front, already has.
+    const shopper = entry.buyer || lead;
+    const owned = shopper && entry.item !== "orb" && shopper.perks[entry.item];
+    g.beginPath();
+    g.arc(x, y, 5 * U, 0, Math.PI * 2);
+    g.fillStyle = `hsla(${GOLD_HUE}, 100%, 60%, 0.14)`;
+    g.fill();
+    g.lineWidth = 0.5 * U;
+    g.strokeStyle = `hsla(${GOLD_HUE}, 100%, 65%, 0.9)`;
+    g.stroke();
+    if (entry.hold > 0) {
+      g.beginPath();
+      g.arc(x, y, 6 * U, -Math.PI / 2, -Math.PI / 2 + Math.min(1, entry.hold / 1.2) * Math.PI * 2);
+      g.lineWidth = 0.7 * U;
+      g.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      g.stroke();
+    }
+    g.font = `700 ${2.3 * U}px system-ui, sans-serif`;
+    g.fillStyle = "#fff";
+    g.fillText(entry.name, x, y - 7.6 * U);
+    g.font = `800 ${3 * U}px system-ui, sans-serif`;
+    g.fillStyle = `hsl(${GOLD_HUE}, 100%, 65%)`;
+    g.fillText(owned ? "✓" : String(entry.cost), x, y);
+  }
+  if (maze.shop.length) {
+    g.font = `800 ${4 * U}px system-ui, sans-serif`;
+    g.fillStyle = `hsla(${GOLD_HUE}, 100%, 65%, 0.6)`;
+    g.fillText(scoring() ? "SHOP" : "SHOP (points are off)", (maze.shop[0].x + maze.shop[1].x) * 0.5 * t, 8 * t);
+  }
+  const open = unlocked();
+  for (const door of maze.doors) {
+    const x = door.x * t;
+    const y = door.y * t;
+    const locked = door.level > open;
+    const doorHue = (door.level * 47) % 360;
+    g.beginPath();
+    g.arc(x, y, 5 * U, 0, Math.PI * 2);
+    g.fillStyle = locked ? "rgba(255, 255, 255, 0.06)" : color(doorHue, 0.25);
+    g.fill();
+    g.lineWidth = 0.5 * U;
+    g.strokeStyle = locked ? "rgba(255, 255, 255, 0.2)" : color(doorHue, 0.9);
+    g.stroke();
+    if (door.hold > 0) {
+      g.beginPath();
+      g.arc(x, y, 6 * U, -Math.PI / 2, -Math.PI / 2 + Math.min(1, door.hold) * Math.PI * 2);
+      g.lineWidth = 0.7 * U;
+      g.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      g.stroke();
+    }
+    g.font = `800 ${4.5 * U}px system-ui, sans-serif`;
+    g.fillStyle = locked ? "rgba(255, 255, 255, 0.25)" : "#fff";
+    g.fillText(String(door.level), x, y);
+    for (let n = 0; n < 3; n++) {
+      starPath(x + (n - 1) * 3.4 * U, y + 7.6 * U, 1.5 * U, -Math.PI / 2);
+      g.fillStyle = n < (dungeon.stars[door.level] || 0) ? `hsl(${GOLD_HUE}, 100%, 62%)` : "rgba(255, 255, 255, 0.14)";
+      g.fill();
+    }
+    // What the best visits found, so it is plain what is still to do there.
+    const detail = dungeon.detail[door.level];
+    if (detail) {
+      const parts = [
+        { text: `◆ ${detail.gems}/${detail.total}`, done: detail.gems >= detail.total },
+        ...(detail.hidden ? [{ text: `★ ${detail.secrets}/${detail.hidden}`, done: detail.secrets >= detail.hidden }] : []),
+        { text: detail.clean ? "♥" : "♡", done: detail.clean },
+      ];
+      g.font = `700 ${1.9 * U}px system-ui, sans-serif`;
+      parts.forEach((part, n) => {
+        g.fillStyle = part.done ? "rgba(255, 255, 255, 0.9)" : "hsla(20, 100%, 70%, 0.95)";
+        g.fillText(part.text, x + (n - (parts.length - 1) / 2) * 6.8 * U, y + 11 * U);
+      });
+    } else if (door.level === open) {
+      // The next one to try.
+      g.beginPath();
+      g.arc(x, y, (6.2 + 0.6 * Math.sin(clock * 4)) * U, 0, Math.PI * 2);
+      g.lineWidth = 0.4 * U;
+      g.strokeStyle = "rgba(255, 255, 255, 0.7)";
+      g.stroke();
+    }
+  }
+  if (!dungeon.level) {
+    return;
+  }
+
+  // The way home, the way out, and the gems.
+  const sx = maze.start.x * t;
+  const sy = maze.start.y * t;
+  g.beginPath();
+  g.arc(sx, sy, 4.5 * U, 0, Math.PI * 2);
+  g.lineWidth = 0.4 * U;
+  g.strokeStyle = "rgba(255, 255, 255, 0.3)";
+  g.stroke();
+  g.font = `700 ${2.2 * U}px system-ui, sans-serif`;
+  g.fillStyle = "rgba(255, 255, 255, 0.4)";
+  g.fillText("MAP", sx, sy);
+  if (dungeon.homeHold > 0) {
+    g.beginPath();
+    g.arc(sx, sy, 5.4 * U, -Math.PI / 2, -Math.PI / 2 + Math.min(1, dungeon.homeHold / 1.5) * Math.PI * 2);
+    g.lineWidth = 0.7 * U;
+    g.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    g.stroke();
+  }
+  const ex = maze.exit.x * t;
+  const ey = maze.exit.y * t;
+  const sealed = exitSealed();
+  for (let ring = 0; ring < 3; ring++) {
+    g.beginPath();
+    g.arc(ex, ey, (2 + ring * 1.7) * U, clock * (ring + 1) * (sealed ? 0.2 : 1), clock * (ring + 1) * (sealed ? 0.2 : 1) + Math.PI * 1.4);
+    g.lineWidth = 0.7 * U;
+    g.strokeStyle = sealed ? "rgba(255, 255, 255, 0.25)" : `hsla(${GOLD_HUE + ring * 40}, 100%, 68%, 0.95)`;
+    g.stroke();
+  }
+  for (const gem of maze.gems) {
+    if (gem.taken) {
+      continue;
+    }
+    const x = gem.x * t;
+    const y = gem.y * t + Math.sin(clock * 3 + gem.x) * 0.5 * U;
+    const r = 2 * U;
+    g.beginPath();
+    g.moveTo(x, y - r);
+    g.lineTo(x + r * 0.75, y);
+    g.lineTo(x, y + r);
+    g.lineTo(x - r * 0.75, y);
+    g.closePath();
+    g.fillStyle = "hsl(190, 100%, 65%)";
+    g.fill();
+    g.lineWidth = 0.3 * U;
+    g.strokeStyle = "#fff";
+    g.stroke();
+  }
+}
+
+function drawBubble(p) {
+  const r = (p.r + 2.4) * U * (1 + 0.04 * Math.sin(clock * 6 + p.hue));
+  g.beginPath();
+  g.arc(p.x, p.y, r, 0, Math.PI * 2);
+  g.fillStyle = "hsla(195, 100%, 80%, 0.18)";
+  g.fill();
+  g.lineWidth = 0.5 * U;
+  g.strokeStyle = "hsla(195, 100%, 88%, 0.9)";
+  g.stroke();
+  g.beginPath();
+  g.arc(p.x - r * 0.4, p.y - r * 0.4, r * 0.18, 0, Math.PI * 2);
+  g.fillStyle = "rgba(255, 255, 255, 0.8)";
+  g.fill();
+}
+
+/** An arrow at the edge of the screen toward something in the world that is off it. */
+function drawPointer(wx, wy, hue) {
+  const x = wx - cam.x;
+  const y = wy - cam.y;
+  const edge = 5 * U;
+  if (x > edge && x < VW - edge && y > edge && y < VH - edge) {
+    return;
+  }
+  const px = Math.max(edge, Math.min(VW - edge, x));
+  const py = Math.max(edge * 1.2, Math.min(VH - edge, y));
+  const angle = Math.atan2(y - py, x - px);
+  g.save();
+  g.translate(px, py);
+  g.rotate(angle);
+  g.beginPath();
+  g.moveTo(2.4 * U, 0);
+  g.lineTo(-1.6 * U, -1.9 * U);
+  g.lineTo(-0.6 * U, 0);
+  g.lineTo(-1.6 * U, 1.9 * U);
+  g.closePath();
+  g.fillStyle = `hsla(${hue}, 100%, 68%, ${0.65 + 0.3 * Math.sin(clock * 5)})`;
+  g.fill();
+  g.restore();
+}
+
+/** The dungeon's top line, and the stars a finished level earned. */
+function drawDungeonHud() {
+  if (!maze) {
+    return;
+  }
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.font = `800 ${3.2 * U}px system-ui, sans-serif`;
+  g.fillStyle = "rgba(255, 255, 255, 0.85)";
+  if (dungeon.level) {
+    const hurt = dungeon.kos ? `   knocked out ${dungeon.kos}` : "";
+    const hidden = maze.treasures.length ? `   ★ ${dungeon.secrets}/${maze.treasures.length}` : "";
+    const label = `Level ${dungeon.level}   ◆ ${dungeon.gems}/${maze.gems.length}${hidden}${hurt}`;
+    g.fillText(label, VW / 2, 4.5 * U);
+    // The keys found so far.
+    [...dungeon.keys].forEach((colour, n) => {
+      drawKey(VW / 2 + g.measureText(label).width / 2 + (5 + n * 6) * U, 4.5 * U, 1.3 * U, KEY_HUES[colour]);
+    });
+  } else {
+    g.fillText("Stand on a door to go in", VW / 2, 4.5 * U);
+  }
+  if (dungeon.level && dungeon.done <= 0) {
+    // A boss in the way, and how much of it is left.
+    const bosses = chasers.filter((c) => BADDIES[c.kind].boss);
+    if (bosses.length) {
+      drawBossBars(bosses, 9 * U);
+    } else if (exitSealed()) {
+      g.font = `600 ${2.1 * U}px system-ui, sans-serif`;
+      g.fillStyle = "hsla(355, 100%, 75%, 0.9)";
+      g.fillText("A boss guards the way out", VW / 2, 8.6 * U);
+    }
+    // Arrows at the edge of the screen: to the last few gems, then to the way out.
+    const t = TILE * U;
+    const left = maze.gems.filter((gem) => !gem.taken);
+    if (left.length <= 3) {
+      for (const gem of left) {
+        drawPointer(gem.x * t, gem.y * t, 190);
+      }
+    }
+    if (!left.length) {
+      drawPointer(maze.exit.x * t, maze.exit.y * t, GOLD_HUE);
+    }
+  }
+  const result = dungeon.result;
+  if (!result || dungeon.done <= 0) {
+    return;
+  }
+  g.fillStyle = "rgba(0, 0, 0, 0.6)";
+  g.fillRect(VW / 2 - 34 * U, VH / 2 - 22 * U, 68 * U, 48 * U);
+  g.font = `800 ${5 * U}px system-ui, sans-serif`;
+  g.fillStyle = "#fff";
+  g.fillText(`Level ${result.level} done!`, VW / 2, VH / 2 - 15 * U);
+  for (let n = 0; n < 3; n++) {
+    const pop = Math.min(1, Math.max(0, (6 - dungeon.done) * 2 - n * 0.6));
+    starPath(VW / 2 + (n - 1) * 13 * U, VH / 2 - 3 * U, 5.5 * U * (n < result.stars ? pop : 1), -Math.PI / 2);
+    g.fillStyle = n < result.stars ? `hsl(${GOLD_HUE}, 100%, 62%)` : "rgba(255, 255, 255, 0.15)";
+    g.fill();
+  }
+  const lines = [
+    "Found the way out",
+    `Gems: ${result.gems} of ${result.total}`,
+    result.kos ? `Knocked out ${result.kos} ${result.kos === 1 ? "time" : "times"}` : "Nobody knocked out",
+  ];
+  const earned = [true, result.gems >= result.total, result.kos === 0];
+  if (result.hidden) {
+    lines.push(`Secrets: ${result.secrets} of ${result.hidden}`);
+    earned.push(result.secrets >= result.hidden);
+  }
+  g.font = `600 ${2.6 * U}px system-ui, sans-serif`;
+  lines.forEach((line, n) => {
+    g.fillStyle = earned[n] ? "#fff" : "rgba(255, 255, 255, 0.45)";
+    g.fillText(line, VW / 2, VH / 2 + (7 + n * 4.2) * U);
+  });
+}
+
 // ---------------------------------------------------------------- players
 
 function addPlayer(id, kind, x, y) {
+  const sx = x;
+  const sy = y;
+  if (kind === "touch") {
+    x += cam.x;
+    y += cam.y;
+  } else if (maze) {
+    // In a dungeon a new player joins whoever is in front.
+    const at = lead || { x: maze.start.x * TILE * U, y: maze.start.y * TILE * U };
+    x = at.x + rand(-3, 3) * U;
+    y = at.y + rand(-3, 3) * U;
+  }
   const player = {
     id,
     kind,
     x,
     y,
+    /** Where a finger is on the screen; its x and y are where that is in the world. */
+    sx,
+    sy,
+    bubble: false,
+    bubbleAge: 0,
+    away: 0,
+    tired: 0,
+    tiredFlash: 0,
+    steered: false,
     vx: 0,
     vy: 0,
     moveX: 0,
@@ -1079,6 +3117,15 @@ function addPlayer(id, kind, x, y) {
     buddies: [],
     level: 0,
     paradeIn: 0,
+    vs: 0,
+    wins: 0,
+    streak: 0,
+    pot: 0,
+    points: (kind !== "touch" && ledger[id]?.points) || 0,
+    perks: { ...(kind !== "touch" ? ledger[id]?.perks : null) },
+    shield: kind !== "touch" && ledger[id]?.perks?.shield ? 1 : 0,
+    shieldWait: 0,
+    banking: 0,
     fullFor: 0,
     spent: false,
     flash: 0,
@@ -1118,7 +3165,9 @@ function wake(player) {
  * forever earns silence, not a drone.
  */
 function grow(p, id, amount, dt) {
-  if (p.spent) {
+  if (p.spent || (p.kind === "touch" ? touchTired : p.tired) > 0) {
+    // Still resting: the ring round the player flashes to say so.
+    p.tiredFlash = amount > 0 ? 0.2 : p.tiredFlash;
     return;
   }
   // A charge that has stopped growing, full or carried along, is on the clock.
@@ -1267,9 +3316,12 @@ function pollGamepads(dt) {
         faceBurst(player, i);
       }
     }
-    // Bumpers: dash.
-    if (pressed(4) || pressed(5)) {
-      startDash(player);
+    // Left bumper: dash, always. Right bumper: fire a held weapon, or dash without one.
+    if (pressed(4)) {
+      startDash(player, false);
+    }
+    if (pressed(5)) {
+      startDash(player, true);
     }
     // Triggers: squeeze to grow, let go to pop.
     const squeeze = Math.max(pad.buttons[6]?.value || 0, pad.buttons[7]?.value || 0);
@@ -1373,16 +3425,18 @@ function updatePlayers(dt) {
   const top = 62 * U;
   for (const [id, p] of players) {
     if (p.kind === "touch") {
+      p.x = p.sx + cam.x;
+      p.y = p.sy + cam.y;
       spark(p.x, p.y, p.hue + rand(-20, 20), 14, rand(0.3, 0.7), rand(0.5, 1.1));
       // A finger held still charges up, as a squeezed trigger does. A charge
       // already built rides along if the finger then moves.
-      if (Math.hypot(p.x - p.goalX, p.y - p.goalY) > HOLD_SLOP * U) {
-        p.goalX = p.x;
-        p.goalY = p.y;
+      if (Math.hypot(p.sx - p.goalX, p.sy - p.goalY) > HOLD_SLOP * U) {
+        p.goalX = p.sx;
+        p.goalY = p.sy;
         p.steerIdle = 0;
       }
       p.steerIdle += dt;
-      const inCorner = p.y < H * 0.2 && (p.x < W * 0.15 || p.x > W * 0.85);
+      const inCorner = p.sy < VH * 0.2 && (p.sx < VW * 0.15 || p.sx > VW * 0.85);
       const resting = p.steerIdle > HOLD_AFTER && !inCorner;
       if (resting || p.charge > 0) {
         grow(p, id, resting ? dt : 0, dt);
@@ -1396,16 +3450,32 @@ function updatePlayers(dt) {
       continue;
     }
     p.flash = Math.max(0, p.flash - dt);
+    if (p.bubble) {
+      floatBubble(p, dt);
+      continue;
+    }
     let moveX = p.moveX;
     let moveY = p.moveY;
     p.steerIdle = moveX || moveY ? 0 : p.steerIdle + dt;
+    p.steered ||= Boolean(moveX || moveY);
+    p.tiredFlash = Math.max(0, p.tiredFlash - dt);
+    // A player who has steered isn't taken over for standing still a moment,
+    // in the games where standing still is part of playing.
+    const patient = p.steered && ["quest", "dungeon", "versus"].includes(settings.play);
     const driving = admin.open && admin.owner === id;
     p.driving = driving;
-    p.auto = settings.roam === "on" && p.steerIdle > AUTO_AFTER && !p.asleep && !driving;
+    p.auto = settings.roam === "on" && p.steerIdle > (patient ? 20 : AUTO_AFTER) && !p.asleep && !driving;
     if (p.auto) {
       [moveX, moveY] = roam(p, dt);
     }
     p.cool = Math.max(0, p.cool - dt);
+    p.tired = Math.max(0, p.tired - dt);
+    if (p.perks.shield && p.shield <= 0) {
+      p.shieldWait -= dt;
+      if (p.shieldWait <= 0) {
+        p.shield = 1;
+      }
+    }
     p.fierce = Math.max(0, p.fierce - dt);
     p.safe = Math.max(0, p.safe - dt);
     p.strike = Math.max(0, p.strike - dt);
@@ -1423,15 +3493,24 @@ function updatePlayers(dt) {
         p.safe = SAFE_AFTER;
         p.boing = 1;
         audio.sfx.wake();
+        // In a dungeon it comes round in a bubble, if someone is playing who can pop it.
+        const others = [...players.values()].some((q) => q !== p && q.kind !== "touch" && !q.bubble && !q.auto && !q.asleep);
+        if (maze && others) {
+          bubbleUp(p);
+        }
       }
     }
     if (p.charge > 0) {
       moveX *= CHARGE_PACE;
       moveY *= CHARGE_PACE;
     }
-    const ease = 1 - Math.exp(-dt * (p.auto ? 3 : 9));
-    p.vx += (moveX * top - p.vx) * ease;
-    p.vy += (moveY * top - p.vy) * ease;
+    const patch = maze ? hazardUnder(p) : null;
+    // Ice gives no grip, and vines hold a player back.
+    const grip = patch?.kind === "ice" ? 0.9 : p.auto ? 3 : 9;
+    const limit = patch?.kind === "vine" ? top * 0.4 : top;
+    const ease = 1 - Math.exp(-dt * grip);
+    p.vx += (moveX * limit - p.vx) * ease;
+    p.vy += (moveY * limit - p.vy) * ease;
     if (p.dash > 0) {
       p.dash -= dt;
       p.vx = p.dashX * DASH_SPEED * U;
@@ -1439,11 +3518,15 @@ function updatePlayers(dt) {
       spark(p.x, p.y, p.hue + rand(-20, 20), 12, rand(0.3, 0.6), rand(0.8, 1.6));
       spark(p.x, p.y, p.hue + rand(-20, 20), 12, rand(0.3, 0.6), rand(0.8, 1.6));
     }
+    if (patch) {
+      standOn(p, patch, dt);
+    }
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     const edge = p.r * U;
     p.x = Math.max(edge, Math.min(W - edge, p.x));
     p.y = Math.max(edge, Math.min(H - edge, p.y));
+    pushOut(p, edge);
     p.boing = Math.max(0, p.boing - dt * 1.8);
     if (Math.hypot(p.vx, p.vy) > 20 * U && Math.random() < dt * 30) {
       spark(p.x, p.y, p.hue, 10, rand(0.3, 0.7), rand(0.5, 1));
@@ -1461,7 +3544,7 @@ function updatePlayers(dt) {
       const overlap = (a.r + b.r) * U - distance;
       if (overlap > 0) {
         // A dash strikes another player as a baddie would. Two dashes clash.
-        if (settings.pvp === "on" && (a.strike > 0 || b.strike > 0)) {
+        if ((settings.pvp === "on" || settings.play === "versus") && (a.strike > 0 || b.strike > 0)) {
           if (a.strike > 0 && b.strike > 0) {
             for (const [p, side] of [[a, -1], [b, 1]]) {
               p.dash = 0;
@@ -1498,6 +3581,21 @@ function updatePlayers(dt) {
  * targets about, it wanders.
  */
 function roam(p, dt) {
+  if (maze && (!lead || lead === p)) {
+    // Nobody to follow: among walls, it waits where it is.
+    return [0, 0];
+  }
+  if (maze) {
+    // In a dungeon it tags along behind whoever is in front.
+    const way = via(p, lead);
+    const dx = way.x - p.x;
+    const dy = way.y - p.y;
+    const distance = Math.hypot(dx, dy) || 1;
+    if (way === lead && distance < 14 * U) {
+      return [0, 0];
+    }
+    return [(dx / distance) * 0.75, (dy / distance) * 0.75];
+  }
   let nearest = null;
   let best = Infinity;
   for (const t of targets) {
@@ -1535,9 +3633,9 @@ function updateCornerHold(dt) {
   let left = false;
   let right = false;
   for (const p of players.values()) {
-    if (p.kind === "touch" && p.y < H * 0.2) {
-      left ||= p.x < W * 0.15;
-      right ||= p.x > W * 0.85;
+    if (p.kind === "touch" && p.sy < VH * 0.2) {
+      left ||= p.sx < VW * 0.15;
+      right ||= p.sx > VW * 0.85;
     }
   }
   if (left && right) {
@@ -1577,15 +3675,35 @@ function drawAmbient(dt) {
       if (a.y < -0.05) a.y = 1.05;
       alpha = 0.18;
       hue = 190;
+    } else if (kind === "sheen") {
+      // Slow rainbow glints, as on a film of oil.
+      a.x += Math.cos(clock * 0.2 * a.drift + a.phase) * dt * 0.012;
+      a.y += Math.sin(clock * 0.25 * a.drift + a.phase * 2) * dt * 0.012;
+      alpha = 0.1 + 0.25 * Math.sin(clock * 0.9 * a.drift + a.phase) ** 2;
+      hue = (clock * 30 + a.phase * 60) % 360;
+    } else if (kind === "snow") {
+      // Snow comes down slowly, drifting from side to side.
+      a.y += dt * 0.045 * a.drift;
+      a.x += Math.sin(clock * 0.8 + a.phase) * dt * 0.015;
+      if (a.y > 1.05) a.y = -0.05;
+      alpha = 0.35 + 0.3 * a.drift;
+      hue = 200;
+    } else if (kind === "embers") {
+      // Sparks off the lava: up they go, swaying and flickering, and fade near the top.
+      a.y -= dt * 0.07 * a.drift;
+      a.x += Math.sin(clock * 1.7 + a.phase) * dt * 0.02;
+      if (a.y < -0.05) a.y = 1.05;
+      alpha = Math.min(1, a.y * 1.4) * (0.35 + 0.45 * Math.sin(clock * 6 * a.drift + a.phase) ** 2);
+      hue = 15 + a.phase * 5;
     } else {
       a.x += Math.cos(clock * 0.3 * a.drift + a.phase) * dt * 0.02;
       a.y += Math.sin(clock * 0.4 * a.drift + a.phase * 2) * dt * 0.02;
       alpha = 0.15 + 0.45 * Math.sin(clock * 1.5 * a.drift + a.phase) ** 2;
       hue = 65;
     }
-    g.fillStyle = `hsla(${hue}, 80%, 80%, ${alpha})`;
+    g.fillStyle = `hsla(${hue}, ${kind === "embers" ? "100%, 62%" : kind === "snow" ? "60%, 95%" : kind === "sheen" ? "100%, 65%" : "80%, 80%"}, ${alpha})`;
     g.beginPath();
-    g.arc(a.x * W, a.y * H, a.size * U * (kind === "bubbles" ? 2.2 : 1), 0, Math.PI * 2);
+    g.arc(a.x * VW, a.y * VH, a.size * U * (kind === "bubbles" ? 2.2 : kind === "sheen" ? 3.5 : 1), 0, Math.PI * 2);
     g.fill();
   }
 }
@@ -1649,6 +3767,75 @@ function drawTarget(t) {
     g.arc(-r * 0.35, -r * 0.35, r * 0.2, 0, Math.PI * 2);
     g.fillStyle = "rgba(255, 255, 255, 0.7)";
     g.fill();
+  } else if (kind === "blob") {
+    // A drop of oil: black and wobbling, with a rainbow running round its edge.
+    g.beginPath();
+    for (let i = 0; i <= 24; i++) {
+      const angle = (i / 24) * Math.PI * 2;
+      const reach = r * (1 + 0.09 * Math.sin(angle * 3 + clock * 3 + t.phase) + 0.05 * Math.sin(angle * 5 - clock * 2));
+      g.lineTo(Math.cos(angle) * reach, Math.sin(angle) * reach);
+    }
+    g.closePath();
+    g.fillStyle = "hsl(260, 30%, 7%)";
+    g.fill();
+    g.lineWidth = 0.6 * U;
+    g.strokeStyle = color(t.hue + Math.sin(clock * 1.5 + t.phase) * 60, 0.95, 5);
+    g.stroke();
+    g.beginPath();
+    g.ellipse(-r * 0.32, -r * 0.38, r * 0.3, r * 0.14, -0.6, 0, Math.PI * 2);
+    g.fillStyle = color(t.hue + 120, 0.75, 15);
+    g.fill();
+  } else if (kind === "crystal") {
+    // A snowflake: six arms, each with a pair of barbs, round a little hexagon.
+    g.rotate(clock * 0.25 + t.phase);
+    g.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const angle = (i * Math.PI) / 3;
+      const x = Math.cos(angle);
+      const y = Math.sin(angle);
+      g.moveTo(0, 0);
+      g.lineTo(x * r * 1.15, y * r * 1.15);
+      for (const side of [-1, 1]) {
+        const barb = angle + side * 0.75;
+        g.moveTo(x * r * 0.62, y * r * 0.62);
+        g.lineTo(x * r * 0.62 + Math.cos(barb) * r * 0.38, y * r * 0.62 + Math.sin(barb) * r * 0.38);
+      }
+    }
+    g.lineCap = "round";
+    if (style().outline) {
+      g.lineWidth = r * 0.42;
+      g.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      g.stroke();
+    }
+    g.lineWidth = r * 0.24;
+    g.strokeStyle = color(t.hue, 1, 8);
+    g.stroke();
+    g.beginPath();
+    for (let i = 0; i < 6; i++) {
+      g.lineTo(Math.cos((i * Math.PI) / 3 + Math.PI / 6) * r * 0.34, Math.sin((i * Math.PI) / 3 + Math.PI / 6) * r * 0.34);
+    }
+    g.closePath();
+    g.fillStyle = "rgba(255, 255, 255, 0.9)";
+    g.fill();
+  } else if (kind === "flame") {
+    // A flame that leans and licks, with a paler heart.
+    const lean = Math.sin(clock * 7 + t.phase) * r * 0.18;
+    for (const [size, lighter] of [[1, 0], [0.55, 22]]) {
+      const k = r * size;
+      // The heart sits low in the flame.
+      const y = size === 1 ? 0 : r * 0.3;
+      g.beginPath();
+      g.moveTo(lean * size, y - k * 1.35);
+      g.bezierCurveTo(k * 0.25, y - k * 0.6, k * 1.05, y - k * 0.15, k * 0.8, y + k * 0.45);
+      g.bezierCurveTo(k * 0.6, y + k * 1.05, -k * 0.6, y + k * 1.05, -k * 0.8, y + k * 0.45);
+      g.bezierCurveTo(-k * 1.05, y - k * 0.15, -k * 0.25, y - k * 0.6, lean * size, y - k * 1.35);
+      g.closePath();
+      g.fillStyle = color(t.hue, 1, lighter);
+      g.fill();
+      if (size === 1) {
+        outline();
+      }
+    }
   } else {
     g.rotate(clock * 0.3 + t.phase);
     for (let i = 0; i < 5; i++) {
@@ -1824,7 +4011,6 @@ function spikes(x, y, outer, inner, points, turn) {
 }
 
 function drawBaddies() {
-  const guard = difficulty().guard;
   for (const h of drifters) {
     const r = h.r * U * Math.min(1, h.age);
     g.globalAlpha = Math.min(1, 0.3 + h.age * 0.7);
@@ -1842,23 +4028,79 @@ function drawBaddies() {
     g.stroke();
   }
   for (const c of chasers) {
+    const kind = BADDIES[c.kind];
+    const guard = guardOf(c);
     const r = c.r * U * Math.min(1, c.age);
+    const edge = `hsl(${kind.hue}, 100%, 62%)`;
+    const body = `hsl(${kind.hue - 35}, 60%, 18%)`;
+    // What a thief has taken trails behind it.
+    c.loot.forEach((b, n) => {
+      const back = r + (n + 0.7) * 3.6 * U;
+      g.beginPath();
+      g.arc(c.x - Math.cos(c.heading) * back, c.y - Math.sin(c.heading) * back, 1.9 * U, 0, Math.PI * 2);
+      g.fillStyle = color(b.hue, 0.85);
+      g.fill();
+    });
+    // A dragon's tail, drawn from the tip so each piece overlaps the one behind.
+    g.globalAlpha = c.age < 1 ? 0.5 : 1;
+    for (let n = c.tail.length - 1; n >= 0; n--) {
+      const piece = c.tail[n];
+      const tip = n === c.tail.length - 1;
+      const size = WORM_R * U * Math.min(1, c.age) * (tip ? 1.12 : 1);
+      spikes(piece.x, piece.y, size * 1.22, size * 0.92, 9, clock * 0.8 + n);
+      g.fillStyle = body;
+      g.fill();
+      g.lineWidth = 0.45 * U;
+      g.strokeStyle = edge;
+      g.stroke();
+      if (tip) {
+        // The bright spot is where to strike.
+        g.beginPath();
+        g.arc(piece.x, piece.y, size * (0.5 + 0.12 * Math.sin(clock * 8)), 0, Math.PI * 2);
+        g.fillStyle = `hsl(${GOLD_HUE}, 100%, 65%)`;
+        g.fill();
+      }
+    }
     g.save();
     g.translate(c.x, c.y);
     g.rotate(c.heading + (c.stun > 0 ? Math.sin(clock * 25) * 0.25 : 0));
-    g.globalAlpha = c.age < 1 ? 0.5 : c.stun > 0 ? 0.7 : 1;
+    g.globalAlpha = c.age < 1 ? 0.5 : c.flinch > 0 && Math.sin(clock * 40) > 0 ? 0.35 : c.stun > 0 ? 0.7 : 1;
     if (style().additive) {
       g.beginPath();
       g.arc(0, 0, r * 1.9, 0, Math.PI * 2);
-      g.fillStyle = "hsla(320, 100%, 55%, 0.14)";
+      g.fillStyle = `hsla(${kind.hue}, 100%, 55%, 0.14)`;
       g.fill();
     }
-    spikes(0, 0, r * 1.2, r * 0.9, 11, clock * 0.6);
-    g.fillStyle = "hsl(285, 60%, 18%)";
+    spikes(0, 0, r * 1.2, r * 0.9, kind.boss ? 17 : 11, clock * 0.6);
+    g.fillStyle = body;
     g.fill();
     g.lineWidth = 0.5 * U;
-    g.strokeStyle = "hsl(320, 100%, 62%)";
+    g.strokeStyle = edge;
     g.stroke();
+    if (c.kind === "splitter") {
+      // The seam it will come apart along.
+      g.beginPath();
+      g.moveTo(-r * 0.85, 0);
+      g.lineTo(r * 0.1, 0);
+      g.lineWidth = 0.4 * U;
+      g.stroke();
+    }
+    if (c.kind === "shooter") {
+      // Its barrel, which glows just before it fires.
+      g.fillStyle = edge;
+      g.fillRect(r * 0.85, -r * 0.2, r * 0.65, r * 0.4);
+      if (c.fire < 0.6 && c.stun <= 0) {
+        g.beginPath();
+        g.arc(r * 1.5, 0, r * (0.5 - c.fire * 0.5), 0, Math.PI * 2);
+        g.fillStyle = "hsla(45, 100%, 75%, 0.9)";
+        g.fill();
+      }
+    }
+    if (c.kind === "thief") {
+      // A robber's mask behind the eyes.
+      g.fillStyle = "rgba(0, 0, 0, 0.6)";
+      g.fillRect(r * 0.12, -r * 0.72, r * 0.6, r * 1.44);
+    }
     // Angry eyes, on the side it's heading.
     for (const side of [-1, 1]) {
       g.beginPath();
@@ -1873,17 +4115,27 @@ function drawBaddies() {
       g.moveTo(r * 0.72, side * r * 0.12);
       g.lineTo(r * 0.3, side * r * 0.62);
       g.lineWidth = 0.45 * U;
-      g.strokeStyle = "hsl(285, 60%, 18%)";
+      g.strokeStyle = body;
       g.stroke();
     }
     // The shield shows where a dash will bounce off; the bright spot, where to strike.
-    if (guard !== "none" && c.age >= 1) {
-      const half = guard === "front" ? Math.PI / 3 : (Math.PI * 2) / 3;
+    if (guard === "spin" && c.age >= 1) {
+      for (const turn of [0, Math.PI]) {
+        const from = c.whirl - c.heading + Math.PI / 2 + SPIN_GAP / 2 + turn;
+        g.beginPath();
+        g.arc(0, 0, r * 1.5, from, from + Math.PI - SPIN_GAP);
+        g.lineWidth = 1.1 * U;
+        g.lineCap = "round";
+        g.strokeStyle = "hsla(185, 100%, 70%, 0.9)";
+        g.stroke();
+      }
+    } else if (guard !== "none" && c.age >= 1) {
+      const half = guard === "all" ? Math.PI : guard === "front" ? Math.PI / 3 : (Math.PI * 2) / 3;
       g.beginPath();
       g.arc(0, 0, r * 1.5, -half, half);
-      g.lineWidth = 0.8 * U;
+      g.lineWidth = (guard === "all" ? 1.2 : 0.8) * U;
       g.lineCap = "round";
-      g.strokeStyle = "hsla(185, 100%, 70%, 0.9)";
+      g.strokeStyle = guard === "all" ? "hsla(205, 45%, 82%, 0.95)" : "hsla(185, 100%, 70%, 0.9)";
       g.stroke();
       if (guard === "back") {
         g.beginPath();
@@ -1893,6 +4145,42 @@ function drawBaddies() {
       }
     }
     g.restore();
+    if (kind.boss) {
+      // How many more hits it takes, and a ring that closes in before its next trick.
+      g.globalAlpha = 1;
+      for (let n = 0; n < (c.tail.length || c.down > 0 ? 0 : c.maxHp); n++) {
+        g.beginPath();
+        g.arc(c.x + (n - (c.maxHp - 1) / 2) * 2.6 * U, c.y - r * 1.75, 0.9 * U, 0, Math.PI * 2);
+        g.fillStyle = n < c.hp ? "hsl(355, 100%, 62%)" : "rgba(255, 255, 255, 0.25)";
+        g.fill();
+      }
+      if (c.down > 0) {
+        // How long a downed twin will lie there.
+        g.beginPath();
+        g.arc(c.x, c.y, r * 1.5, -Math.PI / 2, -Math.PI / 2 + (c.down / TWIN_TIME) * Math.PI * 2);
+        g.lineWidth = 0.8 * U;
+        g.strokeStyle = "#fff";
+        g.stroke();
+      }
+      if (c.fire < 1 && c.stun <= 0 && c.kind !== "spinner" && c.kind !== "twin") {
+        g.beginPath();
+        g.arc(c.x, c.y, r * (1.6 + c.fire), 0, Math.PI * 2);
+        g.lineWidth = 0.4 * U;
+        g.strokeStyle = "hsla(45, 100%, 75%, 0.8)";
+        g.stroke();
+      }
+    }
+  }
+  g.globalAlpha = 1;
+  for (const b of bolts) {
+    g.beginPath();
+    g.arc(b.x, b.y, BOLT_R * U, 0, Math.PI * 2);
+    g.fillStyle = "hsl(20, 100%, 58%)";
+    g.fill();
+    g.beginPath();
+    g.arc(b.x, b.y, BOLT_R * 0.45 * U, 0, Math.PI * 2);
+    g.fillStyle = "#fff";
+    g.fill();
   }
   g.globalAlpha = 1;
   for (const b of strays) {
@@ -2072,12 +4360,61 @@ function drawEarned(p) {
     g.strokeStyle = "rgba(255, 255, 255, 0.45)";
     g.stroke();
   }
+  if (p.shield > 0) {
+    g.beginPath();
+    g.arc(p.x, p.y, r * 1.5, 0, Math.PI * 2);
+    g.lineWidth = 0.35 * U;
+    g.strokeStyle = "hsla(185, 100%, 72%, 0.75)";
+    g.stroke();
+  }
+  if (p.tired > 0) {
+    // Resting after a big blast: it can't charge until this runs down.
+    g.beginPath();
+    g.arc(p.x, p.y, r * 1.36, -Math.PI / 2, -Math.PI / 2 + (p.tired / BLAST_REST) * Math.PI * 2);
+    g.lineWidth = (p.tiredFlash > 0 ? 0.9 : 0.45) * U;
+    g.strokeStyle = p.tiredFlash > 0 ? "rgba(255, 255, 255, 0.95)" : color(p.hue, 0.55, 10);
+    g.stroke();
+  }
   if (p.ko > 0) {
     g.beginPath();
     g.arc(p.x, p.y, r * 1.22, -Math.PI / 2, -Math.PI / 2 + (p.ko / difficulty().ko) * Math.PI * 2);
     g.lineWidth = 0.6 * U;
     g.strokeStyle = "hsla(355, 100%, 65%, 0.8)";
     g.stroke();
+  }
+  // Points made safe, in gold, and under them what is still being carried.
+  if (scoring() && (p.points || p.pot)) {
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.font = `800 ${2.4 * U}px system-ui, sans-serif`;
+    g.fillStyle = `hsl(${GOLD_HUE}, 100%, 65%)`;
+    g.fillText(String(p.points), p.x, p.y + r * 2.2);
+    if (p.pot) {
+      const m = mult(p);
+      g.font = `700 ${2 * U}px system-ui, sans-serif`;
+      g.fillStyle = "rgba(255, 255, 255, 0.85)";
+      g.fillText(`+${p.pot}${m > 1 ? ` ×${m}` : ""}`, p.x, p.y + r * 2.2 + 2.7 * U);
+    }
+  }
+  if (p.banking > 0) {
+    g.beginPath();
+    g.arc(p.x, p.y, r * 1.4, -Math.PI / 2, -Math.PI / 2 + (p.banking / BANK_HOLD) * Math.PI * 2);
+    g.lineWidth = 0.6 * U;
+    g.strokeStyle = `hsl(${GOLD_HUE}, 100%, 65%)`;
+    g.stroke();
+  }
+  if (settings.play === "versus") {
+    // The round's score, big, and under it the rounds won so far.
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.font = `800 ${4.2 * U}px system-ui, sans-serif`;
+    g.fillStyle = color(p.hue, 1, 14);
+    g.fillText(String(p.vs), p.x, p.y - r * 3.1);
+    if (p.wins) {
+      g.font = `700 ${2.2 * U}px system-ui, sans-serif`;
+      g.fillStyle = `hsl(${GOLD_HUE}, 100%, 65%)`;
+      g.fillText("★".repeat(Math.min(p.wins, 8)), p.x, p.y - r * 3.1 - 3.6 * U);
+    }
   }
   const stars = Math.min(p.level, 10);
   for (let i = 0; i < stars; i++) {
@@ -2100,14 +4437,217 @@ function drawFloaters() {
   }
 }
 
+function updateVersus(dt) {
+  if (settings.play !== "versus") {
+    return;
+  }
+  const bodies = [...players.values()].filter((p) => p.kind !== "touch" && !p.asleep);
+  if (versus.rest > 0) {
+    versus.rest -= dt;
+    return;
+  }
+  if (!versus.running) {
+    if (bodies.length >= 2) {
+      versus.running = true;
+      versus.winner = null;
+      versus.tie = false;
+      versus.time = VERSUS_TIME;
+      for (const p of bodies) {
+        p.vs = 0;
+      }
+      audio.say("Go!", { urgent: true });
+      audio.sfx.join();
+    }
+    return;
+  }
+  versus.time -= dt;
+  if (versus.time > 0 && bodies.length >= 2) {
+    return;
+  }
+  // Time: the most points wins the round.
+  versus.running = false;
+  versus.rest = 6;
+  const best = Math.max(...bodies.map((p) => p.vs));
+  const top = bodies.filter((p) => p.vs === best);
+  versus.tie = top.length !== 1;
+  versus.winner = versus.tie ? null : top[0];
+  audio.sfx.fanfare();
+  audio.say(versus.tie ? "A tie!" : "Winner!", { urgent: true });
+  if (versus.winner) {
+    versus.winner.wins += 1;
+    versus.winner.boing = 1;
+    rumble(versus.winner, 1, 1, 600);
+  }
+}
+
+/** The versus round's clock, or who won it. */
+function drawVersus() {
+  if (settings.play !== "versus") {
+    return;
+  }
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  let label = "Waiting for a second player";
+  let fill = "rgba(255, 255, 255, 0.6)";
+  let size = 3;
+  if (versus.rest > 0) {
+    label = versus.tie ? "A tie!" : "Winner!";
+    fill = versus.winner ? color(versus.winner.hue, 1, 14) : "#fff";
+    size = 7;
+  } else if (versus.running) {
+    const left = Math.ceil(versus.time);
+    label = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    fill = left <= 10 ? `hsla(355, 100%, 68%, ${0.6 + 0.4 * Math.sin(clock * 10)})` : "rgba(255, 255, 255, 0.9)";
+    size = 5;
+  }
+  g.font = `800 ${size * U}px system-ui, sans-serif`;
+  g.fillStyle = fill;
+  g.fillText(label, VW / 2, (size > 5 ? 12 : 5.5) * U);
+  if (versus.winner && versus.rest > 0) {
+    // A ring round whoever won.
+    g.beginPath();
+    g.arc(versus.winner.x, versus.winner.y, versus.winner.r * 2.4 * U * (1 + 0.08 * Math.sin(clock * 8)), 0, Math.PI * 2);
+    g.lineWidth = 0.7 * U;
+    g.strokeStyle = `hsl(${GOLD_HUE}, 100%, 65%)`;
+    g.stroke();
+  }
+}
+
+/** The bank: a gold ring to stand in, and how long it stays open. */
+function drawBank() {
+  if (!bank) {
+    return;
+  }
+  const left = 1 - bank.age / BANK_LIFE;
+  if (left < 0.3 && Math.sin(clock * 18) > 0.3) {
+    return;
+  }
+  const r = BANK_R * U * (1 + 0.04 * Math.sin(clock * 5)) * Math.min(1, bank.age * 3);
+  g.beginPath();
+  g.arc(bank.x, bank.y, r, 0, Math.PI * 2);
+  g.fillStyle = `hsla(${GOLD_HUE}, 100%, 60%, 0.12)`;
+  g.fill();
+  g.setLineDash([2 * U, 1.4 * U]);
+  g.lineDashOffset = -clock * 6 * U;
+  g.lineWidth = 0.6 * U;
+  g.strokeStyle = `hsla(${GOLD_HUE}, 100%, 65%, 0.9)`;
+  g.stroke();
+  g.setLineDash([]);
+  g.beginPath();
+  g.arc(bank.x, bank.y, r * 1.15, -Math.PI / 2, -Math.PI / 2 + left * Math.PI * 2);
+  g.lineWidth = 0.35 * U;
+  g.strokeStyle = "rgba(255, 255, 255, 0.5)";
+  g.stroke();
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.font = `800 ${3 * U}px system-ui, sans-serif`;
+  g.fillStyle = `hsla(${GOLD_HUE}, 100%, 70%, 0.8)`;
+  g.fillText("BANK", bank.x, bank.y);
+}
+
+/** The quest's wave, its hearts, and the best wave this device has seen. */
+function drawQuest() {
+  if (settings.play !== "quest") {
+    return;
+  }
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.font = `800 ${3.4 * U}px system-ui, sans-serif`;
+  g.fillStyle = "rgba(255, 255, 255, 0.85)";
+  const bosses = chasers.filter((c) => BADDIES[c.kind].boss);
+  const next = quest.wave + 1;
+  const nextBoss = next % 5 === 0 ? BOSS_NAMES[BOSSES[(next / 5 - 1) % BOSSES.length]].replace("!", "") : null;
+  let label = "Get ready";
+  let notes = [];
+  if (quest.over > 0) {
+    label = `You reached wave ${quest.wave}`;
+  } else if (quest.fighting) {
+    label = bosses.length ? `Wave ${quest.wave}: ${BOSS_NAMES[bosses[0].kind].replace("!", "")}` : `Wave ${quest.wave}`;
+    notes.push(`${quest.queue.length + chasers.length} left`);
+  } else if (quest.wave) {
+    label = `Wave ${quest.wave} clear!`;
+    notes.push(`${nextBoss || `Wave ${next}`} in ${Math.max(1, Math.ceil(quest.rest))}`);
+  }
+  if (!nextBoss && quest.over <= 0) {
+    notes.push(`boss at wave ${Math.ceil(next / 5) * 5}`);
+  }
+  if (quest.best) {
+    notes.push(`best: wave ${quest.best}`);
+  }
+  g.fillText(label, VW / 2, 4.5 * U);
+  let row = 12.6 * U;
+  if (quest.fighting && quest.over <= 0) {
+    if (bosses.length) {
+      drawBossBars(bosses, row);
+      row += 3.4 * U;
+    }
+    // One dot for every baddie in the wave: beaten ones grey, those in play
+    // filled in, and those still to come as rings.
+    const dots = [
+      ...Array(Math.min(quest.gone, 30)).fill(null),
+      ...chasers.filter((c) => !BADDIES[c.kind].boss).map((c) => ({ kind: c.kind, here: true })),
+      ...quest.queue.filter((kind) => !BADDIES[kind].boss).map((kind) => ({ kind, here: false })),
+    ].slice(-34);
+    dots.forEach((dot, n) => {
+      const x = VW / 2 + (n - (dots.length - 1) / 2) * 2.7 * U;
+      g.beginPath();
+      g.arc(x, row, (dot && dot.kind === "mini" ? 0.6 : 0.95) * U, 0, Math.PI * 2);
+      if (!dot) {
+        g.fillStyle = "rgba(255, 255, 255, 0.22)";
+        g.fill();
+      } else if (dot.here) {
+        g.fillStyle = `hsl(${BADDIES[dot.kind].hue}, 100%, 62%)`;
+        g.fill();
+      } else {
+        g.lineWidth = 0.35 * U;
+        g.strokeStyle = `hsl(${BADDIES[dot.kind].hue}, 100%, 62%)`;
+        g.stroke();
+      }
+    });
+    if (dots.length) {
+      row += 3.2 * U;
+    }
+  }
+  g.font = `600 ${2.1 * U}px system-ui, sans-serif`;
+  g.fillStyle = "rgba(255, 255, 255, 0.55)";
+  g.fillText(notes.join("  ·  "), VW / 2, row);
+  const slots = Math.max(QUEST_HEARTS, quest.hearts);
+  g.font = `${3.2 * U}px system-ui, sans-serif`;
+  for (let i = 0; i < slots; i++) {
+    g.fillStyle = i < quest.hearts ? "hsl(355, 100%, 62%)" : "rgba(255, 255, 255, 0.2)";
+    g.fillText("♥", VW / 2 + (i - (slots - 1) / 2) * 3.8 * U, 8.6 * U);
+  }
+}
+
+/** How much of a boss is left, from 1 down to 0. */
+function bossHealth(c) {
+  if (c.down > 0) {
+    return 0;
+  }
+  return (c.hp + c.tail.length) / (c.maxHp + c.maxTail);
+}
+
+/** A bar for each boss in play, side by side, centred at this height. */
+function drawBossBars(bosses, y) {
+  const width = Math.min(40, 70 / bosses.length) * U;
+  const gap = 3 * U;
+  bosses.forEach((c, n) => {
+    const x = VW / 2 + (n - (bosses.length - 1) / 2) * (width + gap) - width / 2;
+    g.fillStyle = "rgba(255, 255, 255, 0.16)";
+    g.fillRect(x, y - 0.8 * U, width, 1.6 * U);
+    g.fillStyle = c.down > 0 ? "rgba(255, 255, 255, 0.6)" : `hsl(${BADDIES[c.kind].hue}, 100%, 60%)`;
+    g.fillRect(x, y - 0.8 * U, width * (c.down > 0 ? c.down / TWIN_TIME : bossHealth(c)), 1.6 * U);
+  });
+}
+
 function drawJar() {
   if (settings.play !== "count") {
     return;
   }
   const r = 1.8 * U;
   const gap = r * 2.8;
-  const left = W / 2 - (gap * 9) / 2;
-  const y = H - 5 * U;
+  const left = VW / 2 - (gap * 9) / 2;
+  const y = VH - 5 * U;
   for (let i = 0; i < 10; i++) {
     g.beginPath();
     g.arc(left + i * gap, y, r, 0, Math.PI * 2);
@@ -2128,16 +4668,16 @@ function drawHints() {
   if (players.size === 0) {
     g.font = `600 ${4 * U}px system-ui, sans-serif`;
     g.fillStyle = `rgba(255, 255, 255, ${0.3 + 0.2 * Math.sin(clock * 2)})`;
-    g.fillText("Press any button, tap, or press a key", W / 2, H / 2);
+    g.fillText("Press any button, tap, or press a key", VW / 2, VH / 2);
   }
   const wantsSound = settings.sfx !== "off" || settings.music !== "off";
   if (wantsSound && audio.locked()) {
     g.font = `500 ${2.6 * U}px system-ui, sans-serif`;
     g.fillStyle = "rgba(255, 255, 255, 0.4)";
-    g.fillText("Tap the screen once to turn sound on", W / 2, 5 * U);
+    g.fillText("Tap the screen once to turn sound on", VW / 2, (maze || settings.play === "quest" ? 15 : 5) * U);
   }
   if (cornerHold > 0) {
-    for (const x of [0, W]) {
+    for (const x of [0, VW]) {
       g.beginPath();
       g.arc(x, 0, 16 * U * (cornerHold / 1.5), 0, Math.PI * 2);
       g.fillStyle = "rgba(255, 255, 255, 0.18)";
@@ -2157,12 +4697,22 @@ function frame(now) {
 
   pollGamepads(dt);
   pollKeyboard(dt);
-  updatePlayers(dt);
+  updateDungeon(dt);
   updateCornerHold(dt);
-  updateTargets(dt);
-  updateBuddies(dt);
-  updateBaddies(dt);
-  updateWeapons(dt);
+  // Among walls, things move in short steps, so that nothing fast gets through one.
+  const steps = maze ? Math.max(1, Math.ceil(dt / 0.017)) : 1;
+  for (let step = 0; step < steps; step++) {
+    const part = dt / steps;
+    updatePlayers(part);
+    updateTargets(part);
+    updateBuddies(part);
+    updateBaddies(part);
+    updateWeapons(part);
+  }
+  updateBank(dt);
+  updateVersus(dt);
+  hintWait = Math.max(0, hintWait - dt);
+  touchTired = Math.max(0, touchTired - dt);
 
   if (celebrating > 0) {
     celebrating -= dt;
@@ -2202,11 +4752,15 @@ function frame(now) {
   }
 
   g.fillStyle = background;
-  g.fillRect(0, 0, W, H);
+  g.fillRect(0, 0, VW, VH);
   drawAmbient(dt);
+  g.save();
+  g.translate(-cam.x, -cam.y);
+  drawMaze();
   for (const t of targets) {
     drawTarget(t);
   }
+  drawBank();
   drawBaddies();
   drawWeapons();
   drawParticles();
@@ -2216,9 +4770,16 @@ function frame(now) {
     if (p.kind !== "touch") {
       drawEarned(p);
     }
+    if (p.bubble) {
+      drawBubble(p);
+    }
   }
   drawFloaters();
+  g.restore();
   drawJar();
+  drawQuest();
+  drawVersus();
+  drawDungeonHud();
   drawHints();
 
   requestAnimationFrame(frame);
@@ -2247,13 +4808,13 @@ canvas.addEventListener("pointerdown", (event) => {
   keepAwake();
   const id = `ptr${event.pointerId}`;
   const player = players.get(id) || addPlayer(id, "touch", event.clientX, event.clientY);
-  player.x = event.clientX;
-  player.y = event.clientY;
+  player.sx = event.clientX;
+  player.sy = event.clientY;
+  player.x = player.sx + cam.x;
+  player.y = player.sy + cam.y;
   const index = tapStep++ % BUTTONS.length;
   player.hue = BUTTONS[index].hue;
-  const inCorner = event.clientY < H * 0.2 && (event.clientX < W * 0.15 || event.clientX > W * 0.85);
-  crew.x = player.x;
-  crew.y = player.y;
+  const inCorner = event.clientY < VH * 0.2 && (event.clientX < VW * 0.15 || event.clientX > VW * 0.85);
   burst(player.x, player.y, player.hue, 1, player);
   audio.sfx.burst(index);
   if (settings.play !== "count" && !inCorner) {
@@ -2264,10 +4825,10 @@ canvas.addEventListener("pointerdown", (event) => {
 canvas.addEventListener("pointermove", (event) => {
   const player = players.get(`ptr${event.pointerId}`);
   if (player) {
-    player.x = event.clientX;
-    player.y = event.clientY;
-    crew.x = player.x;
-    crew.y = player.y;
+    player.sx = event.clientX;
+    player.sy = event.clientY;
+    player.x = player.sx + cam.x;
+    player.y = player.sy + cam.y;
   }
 });
 
@@ -2320,9 +4881,10 @@ window.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (event.key === "Shift") {
+  if (event.key === "Shift" || event.key === "Enter") {
+    // Shift dashes, always. Enter fires a held weapon, or dashes without one.
     if (!event.repeat) {
-      startDash(player);
+      startDash(player, event.key === "Enter");
     }
     return;
   }

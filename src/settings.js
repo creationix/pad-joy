@@ -3,13 +3,14 @@
 const LEVELS = ["off", "soft", "full"];
 
 export const SCHEMA = [
-  { key: "theme", label: "Theme", options: ["space", "ocean", "garden"], initial: "space" },
+  { key: "theme", label: "Theme (a dungeon level has its own, until you pick one here)", options: ["space", "ocean", "garden", "lava", "ice", "oil"], initial: "space" },
   { key: "style", label: "Style", options: ["neon", "pastel", "chunky"], initial: "neon" },
-  { key: "play", label: "Play", options: ["poke", "pop", "count"], initial: "pop" },
+  { key: "play", label: "Play", options: ["poke", "pop", "count", "quest", "dungeon", "versus"], initial: "pop" },
   { key: "roam", label: "Auto-move (for buttons-only players)", options: ["off", "on"], initial: "on" },
   { key: "difficulty", label: "Difficulty", options: ["easy", "medium", "hard"], initial: "easy" },
-  { key: "danger", label: "Baddies (they ignore auto-move players)", options: ["off", "some", "lots"], initial: "some" },
+  { key: "danger", label: "Baddies (they ignore auto-move players; a quest always has them)", options: ["off", "some", "lots"], initial: "some" },
   { key: "powerups", label: "Weapon power-ups", options: ["off", "on"], initial: "on" },
+  { key: "points", label: "Points (a hit loses what isn't banked)", options: ["off", "on"], initial: "on" },
   { key: "pvp", label: "Dash can hit other players", options: ["off", "on"], initial: "on" },
   { key: "sfx", label: "Sound effects", options: LEVELS, initial: "soft" },
   { key: "music", label: "Music", options: LEVELS, initial: "soft" },

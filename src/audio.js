@@ -1,10 +1,33 @@
 // All sound is synthesised: effects, a gentle generative tune, and the voice.
-// Every note comes from one pentatonic scale, so mashing always sounds fine.
+// Every note comes from one five-note scale, so mashing always sounds fine.
+// Each theme has its own scale and key, and its own way of popping, bursting,
+// exploding and humming along.
 
 import { settings } from "./settings.js";
 
 const GAIN = { off: 0, soft: 0.22, full: 0.75 };
-const SCALE = [0, 2, 4, 7, 9];
+/**
+ * A theme's sound: its scale and key note, the wave its tunes are played on,
+ * the wave under the music, how full the melody is, and its button burst.
+ */
+const VOICES = {
+  space: { scale: [0, 2, 4, 7, 9], base: 261.63, lead: "triangle", pad: "sine", busy: 0.65, burst: { type: "square", slide: 1.5, up: 0 } },
+  ocean: { scale: [0, 2, 5, 7, 9], base: 220, lead: "sine", pad: "sine", busy: 0.5, burst: { type: "sine", slide: 2.2, up: 0 } },
+  garden: { scale: [0, 2, 4, 7, 9], base: 293.66, lead: "triangle", pad: "triangle", busy: 0.8, burst: { type: "triangle", slide: 1.25, up: 5 } },
+  // A minor scale, low down.
+  lava: { scale: [0, 3, 5, 7, 10], base: 196, lead: "triangle", pad: "sawtooth", busy: 0.6, burst: { type: "sawtooth", slide: 0.6, up: 0 } },
+  // High and glassy, with a leading note that never quite settles.
+  // Dark and thick, with close, uneasy steps.
+  oil: { scale: [0, 1, 5, 7, 8], base: 146.83, lead: "triangle", pad: "triangle", busy: 0.4, burst: { type: "triangle", slide: 0.5, up: 0 } },
+  ice: { scale: [0, 2, 4, 7, 11], base: 349.23, lead: "sine", pad: "sine", busy: 0.45, burst: { type: "sine", slide: 1, up: 10 } },
+};
+/** A dungeon level has a theme of its own, whatever the setting says. */
+let themeOverride = null;
+export function setTheme(name) {
+  themeOverride = name;
+}
+const themeName = () => themeOverride || settings.theme;
+const voice = () => VOICES[themeName()] || VOICES.space;
 
 let ctx = null;
 let sfxBus = null;
@@ -64,13 +87,13 @@ export function applyLevels() {
   musicBus.gain.setTargetAtTime(GAIN[settings.music] * 0.7, ctx.currentTime, 0.3);
 }
 
-function freq(step, base = 261.63) {
+function freq(step) {
   const octave = Math.floor(step / 5);
   const degree = ((step % 5) + 5) % 5;
-  return base * 2 ** (octave + SCALE[degree] / 12);
+  return voice().base * 2 ** (octave + voice().scale[degree] / 12);
 }
 
-function tone(bus, { f, type = "triangle", at = 0, dur = 0.3, vol = 0.3, slide = 1, attack = 0.008 }) {
+function tone(bus, { f, type = voice().lead, at = 0, dur = 0.3, vol = 0.3, slide = 1, attack = 0.008 }) {
   if (locked()) {
     return;
   }
@@ -131,6 +154,52 @@ export const sfx = {
   /** A target popping; `step` walks up the scale. */
   pop(step) {
     const note = 5 + (step % 10);
+    if (themeName() === "ocean") {
+      // A bubble: a bloop that rises, a soft splash, and little ones after it.
+      tone(sfxBus, { f: 260, type: "sine", dur: 0.16, vol: 0.4, slide: 2.6 });
+      noise(sfxBus, { type: "lowpass", dur: 0.18, vol: 0.2, from: 1400, to: 300 });
+      tone(sfxBus, { f: freq(note), at: 0.05, dur: 0.5, vol: 0.28 });
+      for (let i = 0; i < 3; i++) {
+        tone(sfxBus, { f: 500 + Math.random() * 600, type: "sine", at: 0.1 + i * 0.07, dur: 0.08, vol: 0.1, slide: 1.8 });
+      }
+      return;
+    }
+    if (themeName() === "garden") {
+      // A plucked string, its echo a step up, and a puff of petals.
+      noise(sfxBus, { dur: 0.1, vol: 0.2, from: 1200, to: 2400, q: 0.7 });
+      tone(sfxBus, { f: freq(note), dur: 0.35, vol: 0.34, attack: 0.003 });
+      tone(sfxBus, { f: freq(note) * 2, type: "sine", dur: 0.18, vol: 0.14, attack: 0.003 });
+      tone(sfxBus, { f: freq(note + 2), at: 0.09, dur: 0.3, vol: 0.2 });
+      return;
+    }
+    if (themeName() === "lava") {
+      // A gout of fire: a low whump, a hiss, and spitting sparks.
+      tone(sfxBus, { f: 170, type: "sine", dur: 0.22, vol: 0.45, slide: 0.4 });
+      noise(sfxBus, { dur: 0.28, vol: 0.3, from: 900, to: 3800, q: 0.8 });
+      tone(sfxBus, { f: freq(note - 5), dur: 0.4, vol: 0.3 });
+      for (let i = 0; i < 4; i++) {
+        noise(sfxBus, { type: "highpass", at: 0.06 + Math.random() * 0.25, dur: 0.03, vol: 0.1, from: 3000 + Math.random() * 3000, to: 7000 });
+      }
+      return;
+    }
+    if (themeName() === "oil") {
+      // A thick glub: a low note sinking, a slow slop, and a bubble coming up after.
+      tone(sfxBus, { f: 150, type: "sine", dur: 0.3, vol: 0.5, slide: 0.45 });
+      noise(sfxBus, { type: "lowpass", dur: 0.35, vol: 0.3, from: 700, to: 150 });
+      tone(sfxBus, { f: freq(note), dur: 0.5, vol: 0.26, attack: 0.03 });
+      tone(sfxBus, { f: 110, type: "sine", at: 0.22, dur: 0.14, vol: 0.3, slide: 2.4 });
+      return;
+    }
+    if (themeName() === "ice") {
+      // Glass: a tick, a bell with a glassy overtone, and shards falling after.
+      noise(sfxBus, { type: "highpass", dur: 0.04, vol: 0.3, from: 6000, to: 9000 });
+      tone(sfxBus, { f: freq(note + 5), dur: 0.7, vol: 0.26, attack: 0.002 });
+      tone(sfxBus, { f: freq(note + 5) * 2.76, dur: 0.35, vol: 0.09, attack: 0.002 });
+      for (let i = 0; i < 5; i++) {
+        tone(sfxBus, { f: freq(note + 14 - i + Math.floor(Math.random() * 2)), at: 0.05 + i * 0.05, dur: 0.2, vol: 0.08 });
+      }
+      return;
+    }
     // The pop itself, a bell on the scale, then a little shower of twinkles.
     noise(sfxBus, { dur: 0.12, vol: 0.35, from: 2600, to: 500, q: 1.2 });
     tone(sfxBus, { f: 520, type: "sine", dur: 0.09, vol: 0.3, slide: 0.3 });
@@ -148,8 +217,14 @@ export const sfx = {
   },
   /** A face button's burst; one pitch per button. */
   burst(index) {
-    tone(sfxBus, { f: freq(index * 2), type: "square", dur: 0.16, vol: 0.12, slide: 1.5 });
-    tone(sfxBus, { f: freq(index * 2 + 5), dur: 0.3, vol: 0.2 });
+    const { type, slide, up } = voice().burst;
+    tone(sfxBus, { f: freq(index * 2 + up), type, dur: 0.16, vol: type === "sine" ? 0.2 : 0.12, slide });
+    tone(sfxBus, { f: freq(index * 2 + up + 5), dur: 0.3, vol: 0.2 });
+    if (themeName() === "lava") {
+      noise(sfxBus, { type: "highpass", dur: 0.07, vol: 0.12, from: 2500, to: 6000 });
+    } else if (themeName() === "ice") {
+      tone(sfxBus, { f: freq(index * 2 + up + 5) * 2.76, dur: 0.2, vol: 0.06, attack: 0.002 });
+    }
   },
   /** A trigger let go after charging. */
   /** The explosion when a trigger is let go; `power` runs from 0 to 1.5. */
@@ -170,6 +245,36 @@ export const sfx = {
         from: 2500 + Math.random() * 4000,
         to: 7000,
       });
+    }
+    if (themeName() === "ocean") {
+      // A wave breaking, and bubbles rising out of it.
+      noise(sfxBus, { type: "lowpass", dur: 1.2 + size, vol: 0.3 + size * 0.2, from: 300, to: 1800 });
+      for (let i = 0; i < 6 + size * 8; i++) {
+        tone(sfxBus, { f: 300 + Math.random() * 700, type: "sine", at: 0.2 + Math.random() * (0.6 + size), dur: 0.09, vol: 0.1, slide: 2 });
+      }
+    } else if (themeName() === "lava") {
+      // An eruption: a long growl underneath, and rocks coming down.
+      tone(sfxBus, { f: 55, type: "sawtooth", dur: 1 + size, vol: 0.2 + size * 0.15, slide: 0.6, attack: 0.05 });
+      for (let i = 0; i < 4 + size * 6; i++) {
+        tone(sfxBus, { f: 90 + Math.random() * 60, type: "sine", at: 0.3 + Math.random() * (0.5 + size), dur: 0.12, vol: 0.2, slide: 0.5 });
+      }
+    } else if (themeName() === "ice") {
+      // Ice shattering: a crack, and a long fall of splinters.
+      noise(sfxBus, { type: "highpass", dur: 0.12, vol: 0.35, from: 5000, to: 9000 });
+      for (let i = 0; i < 10 + size * 14; i++) {
+        tone(sfxBus, { f: 1800 + Math.random() * 3200, type: "sine", at: 0.05 + Math.random() * (0.6 + size), dur: 0.1 + Math.random() * 0.15, vol: 0.07, attack: 0.002 });
+      }
+    } else if (themeName() === "oil") {
+      // A gusher: a long thick roar, and fat bubbles bursting through it.
+      noise(sfxBus, { type: "lowpass", dur: 1.4 + size, vol: 0.35 + size * 0.2, from: 500, to: 90 });
+      for (let i = 0; i < 4 + size * 6; i++) {
+        tone(sfxBus, { f: 80 + Math.random() * 70, type: "sine", at: 0.2 + Math.random() * (0.7 + size), dur: 0.18, vol: 0.25, slide: 2.2 });
+      }
+    } else if (themeName() === "garden") {
+      // A flourish of plucked strings, running upward.
+      for (let i = 0; i < 5 + size * 5; i++) {
+        tone(sfxBus, { f: freq(5 + i * 2), at: 0.1 + i * 0.06, dur: 0.3, vol: 0.16, attack: 0.003 });
+      }
     }
     const chimes = Math.round(4 + size * 6);
     for (let i = 0; i < chimes; i++) {
@@ -330,14 +435,42 @@ function musicStep() {
   if (locked() || settings.music === "off" || document.hidden) {
     return;
   }
+  const theme = themeName();
+  const { pad, busy } = voice();
   if (beat % 16 === 0) {
     const root = ROOTS[Math.floor(beat / 16) % ROOTS.length];
-    tone(musicBus, { f: freq(root - 10), type: "sine", dur: 4.6, vol: 0.3, attack: 0.6 });
-    tone(musicBus, { f: freq(root - 5), type: "sine", dur: 4.6, vol: 0.14, attack: 1.2 });
+    // A buzzing wave is far louder than a smooth one, so it is played quieter.
+    const level = pad === "sawtooth" ? 0.3 : 1;
+    tone(musicBus, { f: freq(root - 10), type: pad, dur: 4.6, vol: 0.3 * level, attack: 0.6 });
+    tone(musicBus, { f: freq(root - 5), type: pad, dur: 4.6, vol: 0.14 * level, attack: 1.2 });
+    if (theme === "lava") {
+      // The ground rumbling.
+      noise(musicBus, { type: "lowpass", dur: 3.5, vol: 0.25, from: 90, to: 220 });
+    }
   }
-  if (beat % 2 === 0 && Math.random() < 0.65) {
+  if (beat % 2 === 0 && Math.random() < busy) {
     melody = Math.max(0, Math.min(11, melody + Math.floor(Math.random() * 5) - 2));
-    tone(musicBus, { f: freq(melody), type: "sine", dur: 0.9, vol: 0.13, attack: 0.03 });
+    tone(musicBus, { f: freq(melody), type: "sine", dur: theme === "ice" ? 1.6 : 0.9, vol: 0.13, attack: 0.03 });
+    if (theme === "ice") {
+      // Each note rings on an octave up, like struck glass.
+      tone(musicBus, { f: freq(melody + 5), type: "sine", at: 0.15, dur: 1.2, vol: 0.05, attack: 0.01 });
+    } else if (theme === "garden" && Math.random() < 0.4) {
+      // Now and then the tune is answered a step higher.
+      tone(musicBus, { f: freq(melody + 2), type: "triangle", at: 0.15, dur: 0.4, vol: 0.07, attack: 0.005 });
+    }
+  }
+  if (theme === "ocean" && Math.random() < 0.12) {
+    // A bubble, somewhere.
+    tone(musicBus, { f: 350 + Math.random() * 500, type: "sine", dur: 0.1, vol: 0.06, slide: 1.9 });
+  } else if (theme === "space" && beat % 8 === 4 && Math.random() < 0.5) {
+    // A far-off ping.
+    tone(musicBus, { f: freq(15 + Math.floor(Math.random() * 5)), type: "sine", dur: 1.4, vol: 0.04, attack: 0.02 });
+  } else if (theme === "oil" && Math.random() < 0.1) {
+    // A bubble coming up through the oil.
+    tone(musicBus, { f: 70 + Math.random() * 60, type: "sine", dur: 0.2, vol: 0.12, slide: 2 });
+  } else if (theme === "lava" && Math.random() < 0.15) {
+    // The fire crackling.
+    noise(musicBus, { type: "highpass", dur: 0.04, vol: 0.08, from: 3000 + Math.random() * 3000, to: 7000 });
   }
   beat += 1;
 }

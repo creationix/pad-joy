@@ -72,10 +72,11 @@ html, body {
 }
 #admin .opts {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 #admin button {
-  flex: 1;
+  flex: 1 0 28%;
   min-height: 36px;
   padding: 6px 4px;
   border-radius: 9px;
