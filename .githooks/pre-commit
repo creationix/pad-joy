@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stamps the version into index.html on every commit: the date and time, in UTC.
+# The game reads it from there, so the page and its source always agree.
+version=$(date -u +%Y.%m.%d-%H%M)
+perl -pi -e "s/(<meta name=\"version\" content=\")[^\"]*/\${1}$version/" index.html
+git add index.html

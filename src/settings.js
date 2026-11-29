@@ -19,6 +19,9 @@ export const SCHEMA = [
   { key: "brightness", label: "Brightness", options: ["dim", "normal"], initial: "normal" },
 ];
 
+/** The version, which a commit hook stamps into the page. */
+export const VERSION = document.querySelector('meta[name="version"]')?.content || "dev";
+
 const STORE = "padjoy.settings.v1";
 const listeners = new Set();
 

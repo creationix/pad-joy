@@ -1,7 +1,7 @@
 // The grown-up settings panel. It opens over the running game and can be
 // driven by touch, mouse, keyboard, or the gamepad that opened it.
 
-import { SCHEMA, settings, set } from "./settings.js";
+import { SCHEMA, VERSION, settings, set } from "./settings.js";
 
 const ACTIONS = [
   {
@@ -74,6 +74,9 @@ function build() {
     root.append(row);
     rows.push({ row, action, buttons: [button] });
   }
+  const version = document.createElement("p");
+  version.textContent = `Pad Joy, version ${VERSION}`;
+  root.append(version);
 }
 
 function render() {

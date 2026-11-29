@@ -1,7 +1,7 @@
 // Pad Joy: a shared glowing playground. Every gamepad, finger and key does
 // something pretty, and nothing can be lost.
 
-import { settings, onChange } from "./settings.js";
+import { VERSION, settings, onChange } from "./settings.js";
 import * as audio from "./audio.js";
 import { admin } from "./admin.js";
 import { BOSSES, CELL, LEVELS, barrierAt, buildHub, buildLevel, cellAt, distances, isSolid, middle, patchAt, setBarrier, toward } from "./dungeon.js";
@@ -4669,6 +4669,12 @@ function drawHints() {
     g.font = `600 ${4 * U}px system-ui, sans-serif`;
     g.fillStyle = `rgba(255, 255, 255, ${0.3 + 0.2 * Math.sin(clock * 2)})`;
     g.fillText("Press any button, tap, or press a key", VW / 2, VH / 2);
+    // The version, out of the way, for checking which one a screen is running.
+    g.font = `500 ${1.8 * U}px system-ui, sans-serif`;
+    g.fillStyle = "rgba(255, 255, 255, 0.35)";
+    g.textAlign = "right";
+    g.fillText(`v${VERSION}`, VW - 2 * U, VH - 2.5 * U);
+    g.textAlign = "center";
   }
   const wantsSound = settings.sfx !== "off" || settings.music !== "off";
   if (wantsSound && audio.locked()) {
