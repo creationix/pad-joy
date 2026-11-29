@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/_revision/AGENTS.md, version 4f7c7848. -->
+<!-- From https://revision.studio/_revision/AGENTS.md, version 53ec5778. -->
 ## Live preview
 
 This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
@@ -42,6 +42,25 @@ This project has no build step and no bundler: don't add Vite, webpack, a `dist/
   head of each HTML page it serves. Pages are in different directories, so give its addresses from the root, such as `/src/site.css`.
 - Write prose as Markdown: `guide.md` is served as a page at `guide.html`, and a directory with no `index.html` shows its `index.md` or `README.md`.
   Link to other Markdown files by their real names. To style those pages, put a `_layout.html` at the root with `{{title}}` and `{{content}}` in it.
+
+## Data on the server
+
+Each address has a SQLite database of its own on the server, as it has cookies of its own: the deploy of `main`, each branch's,
+this session's, and each commit's are separate worlds. The server side is written in SQL only: there's no server code to run.
+
+- Tables are made by migrations: `_sql/migrations/001-scores.sql`, `002-…`, run once each, in order of their names.
+  To change a table, add a new migration. Never edit one that's been pushed: a deploy whose migration changed stops with an error,
+  where a session just starts its database over, empty.
+- Each action is a file: `_sql/actions/add-score.sql`. It's one or more statements, run together or not at all, that read and change rows
+  (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `WITH`). Its parameters are named: `$name`, `$score`. It answers with the rows of its last statement.
+- A page calls one with `import { sql } from "/_revision/sql.js"`, then `const rows = await sql("add-score", { name, score })`.
+  `run` from the same module also gives `changes` and `lastInsertRowid`. A parameter that's a list or an object arrives as JSON text.
+- Or by hand: `curl -d '{"name":"Ada","score":3}' <url>/_revision/sql/add-score`. A GET, with parameters in the address, may only read:
+  `<url>/_revision/sql/top?limit=10`. What's wrong with a call comes back as `{"error": "..."}`.
+- Anyone who can open the page can call every action with any parameters, so an action is the only guard there is:
+  check in its SQL whatever must hold. There are no signed-in users yet.
+- An action has 5 seconds, answers with at most 10,000 rows, and a database holds at most 256 MB.
+- Test against the session, whose data is yours to lose. A new branch or commit starts with an empty database.
 
 ## Version
 
