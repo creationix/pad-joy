@@ -1,19 +1,25 @@
+<!-- From https://revision.studio/_revision/AGENTS.md, version 194bb204. -->
 ## Live preview
 
-This repository is served live by revision while you work. Revision is in early development, so keep its agent current.
+This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
+This section is a copy of https://revision.studio/_revision/AGENTS.md: when the agent says it's out of date, replace it with that, whole.
+If something about revision should change, or you had to work around it, don't only adapt here: tell the user, so it can be fixed for every project.
 
-1. If `agent.mjs` is missing, or more than a few hours old, get it again: `curl -fsSLO https://revision.studio/_revision/agent.mjs`.
-   Keep it in `.gitignore`. If a running agent prints "this agent is out of date", get it again, stop that agent and start the new one.
+1. At the start of each session, get the current agent: `curl -fsSLO https://revision.studio/_revision/agent.mjs`. Keep it in `.gitignore`.
+   If a running agent prints "this agent is out of date", get it again, stop that agent and start the new one.
 2. Run `node agent.mjs --server https://revision.studio` in the background, and read its output.
 3. If it prints "to sign in, open <link>", show the user that link and its code, and wait.
    It carries on by itself once they approve.
 4. Tell the user the URL from its "live at" line: this checkout's session, at `<project>---<id>.revision.site`.
-   Leave the agent running: it publishes each save there.
+   Leave the agent running: it publishes each save there. Once the agent has stopped, the session's pages say it ended,
+   and it's removed a week later. Deploys are kept.
 5. To deploy, push to the `revision` remote the agent set up. `git push revision main` is served at
    `<project>.revision.site`, any other branch at `<project>--<branch>.revision.site`, and any commit at
-   `<project>--<first 7 characters of its id>.revision.site`. The push prints the URL, and deploys stay up without the agent.
+   `<project>--<first 7 characters of its id>.revision.site`. A pushed tag is at `<project>--<tag>.revision.site`, with
+   anything but letters and digits as a dash: `v1.0` is `--v1-0`. Only commits that were pushed have an address.
+   The push prints the URL, and deploys stay up without the agent.
 6. Before saying a deploy is live, check it: `curl -sI <url> | grep -i x-revision-commit` is the commit being served,
-   which should be `git rev-parse HEAD`.
+   which should be `git rev-parse HEAD`. For the session, `x-revision-root` is the tree in the agent's latest "published" line.
 
 Only files git doesn't ignore are served, so build output in an ignored directory isn't.
 
@@ -22,22 +28,31 @@ Only files git doesn't ignore are served, so build output in an ignored director
 This project has no build step and no bundler: don't add Vite, webpack, a `dist/` directory, or packages from npm.
 
 - Write TypeScript and JSX directly, and import each file by its real name, such as `./game.ts`. Revision serves `.ts`, `.tsx` and `.jsx` files as JavaScript.
-  It takes the types away without checking them, so check them yourself with `tsc --noEmit`.
+- Revision takes the types away without checking them, so a type error can go live. Check them with `tsc --noEmit` before every push:
+  a `pre-push` hook that runs it makes that certain. The tsconfig needs `allowImportingTsExtensions` and `noEmit`.
 - JSX becomes calls of `h` and `Fragment`: write those in this project, and import them in each file that uses JSX.
 - Write what the project needs as its own modules, in plain CSS and plain DOM code, instead of reaching for a library.
+  Styles are `<link>` tags in the page, not imports in a module.
 - A file that can't be parsed throws its error in the page's console.
+- What every page's head shares goes in `_head.html` at the root: the import map, stylesheet links, the icon. Revision puts it first in the
+  head of each HTML page it serves. Pages are in different directories, so give its addresses from the root, such as `/src/site.css`.
 - Write prose as Markdown: `guide.md` is served as a page at `guide.html`, and a directory with no `index.html` shows its `index.md` or `README.md`.
   Link to other Markdown files by their real names. To style those pages, put a `_layout.html` at the root with `{{title}}` and `{{content}}` in it.
 
 ## Version
 
-The app shows which version it is, so anyone can see at a glance what a URL is serving.
+Revision tells every page which version it is, so anyone can see at a glance what a URL is serving.
 
-- Keep the version in one place: a `<meta name="version" content="...">` tag in the page's HTML, or the equivalent in this app's build.
-  The app reads it from there, and shows it somewhere unobtrusive.
-- Stamp it on every commit, as the UTC date and time (`date -u +%Y.%m.%d-%H%M`), with a hook in `.githooks/pre-commit`,
-  turned on with `git config core.hooksPath .githooks`. A fresh clone needs that run once.
-- The live session shows the stamp of the last commit, not of unsaved work.
+- It sets `<meta name="version" content="...">` in each HTML page it serves, filling in the page's own tag or adding one.
+  A deploy's is its commit's date and time in UTC and the start of its id, such as `2026.11.29-1727+67997f9`. A session's ends `+live`.
+- The app reads the tag and shows it somewhere unobtrusive: `document.querySelector('meta[name="version"]').content`.
+- Don't stamp the version yourself. If this project has a hook that writes it on each commit, remove the hook.
+- `/_revision/version` on any of the project's addresses says the same as JSON, with the commit and the tree.
 
-In this game the tag is in `index.html`; the version shows on the start screen and at the foot of the
-settings panel. To see what a site is running: `curl -s <url> | grep 'name="version"'`.
+## In this game
+
+- The version tag is in `index.html`, holding `dev` for when the file is opened from disk. The game shows it on the
+  start screen and at the foot of the settings panel.
+- The source is TypeScript in `src/`, checked strictly. A `pre-push` hook in `.githooks` runs `tsc --noEmit`;
+  turn it on in a new checkout with `git config core.hooksPath .githooks`. It uses `tsc` if that is installed,
+  and otherwise fetches it with `npx`, so nothing from npm is kept in the project.

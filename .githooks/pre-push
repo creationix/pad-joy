@@ -1,0 +1,8 @@
+#!/bin/sh
+# Revision serves TypeScript without checking it, so it is checked here, before anything goes out.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+if command -v tsc >/dev/null 2>&1; then
+  tsc --noEmit
+else
+  npx --yes --package typescript tsc --noEmit
+fi

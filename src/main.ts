@@ -1,13 +1,17 @@
 // Pad Joy: a shared glowing playground. Every gamepad, finger and key does
 // something pretty, and nothing can be lost.
 
-import { VERSION, settings, onChange } from "./settings.js";
-import * as audio from "./audio.js";
-import { admin } from "./admin.js";
-import { BOSSES, CELL, LEVELS, barrierAt, buildHub, buildLevel, cellAt, distances, isSolid, middle, patchAt, setBarrier, toward } from "./dungeon.js";
+import { VERSION, settings, onChange } from "./settings.ts";
+import * as audio from "./audio.ts";
+import { admin } from "./admin.ts";
+import type { Difficulty, Play, SettingKey, Theme } from "./settings.ts";
+import type { BaddieKind, Barrier, MazeMap, OrbKind, Patch, Point } from "./dungeon.ts";
+import type { Baddie, Bank, Bolt, Buddy, Drifter, Floater, LedgerEntry, LevelDetail, LevelResult, Mote, Mover, Particle, Pickup, Player, PlayerKind, Rocket, Shot, Stray, Target, TargetKind, Mods } from "./types.ts";
+import { BOSSES, CELL, LEVELS, barrierAt, buildHub, buildLevel, cellAt, distances, isSolid, middle, patchAt, setBarrier, toward } from "./dungeon.ts";
 
-const canvas = document.getElementById("stage");
-const g = canvas.getContext("2d");
+const canvas = document.getElementById("stage") as HTMLCanvasElement;
+// Every browser that runs modules has a 2D canvas.
+const g = canvas.getContext("2d")!;
 
 /** The size of the world. It is the screen's, except in a dungeon, which scrolls. */
 let W = 0;
@@ -20,9 +24,16 @@ let themePinned = false;
 let hintWait = 0;
 /** One hundredth of the screen's short side: all sizes are in these. */
 let U = 1;
-let background = null;
+let background: CanvasGradient | null = null;
 
-const THEMES = {
+interface ThemeLook {
+  bg: [string, string];
+  ambient: "stars" | "bubbles" | "fireflies" | "embers" | "sheen" | "snow";
+  target: "star" | "bubble" | "flower" | "flame" | "blob" | "crystal";
+  hues: number[];
+}
+
+const THEMES: Record<Theme, ThemeLook> = {
   space: { bg: ["#04020c", "#150b33"], ambient: "stars", target: "star", hues: [50, 190, 300, 130, 20] },
   ocean: { bg: ["#010c14", "#053049"], ambient: "bubbles", target: "bubble", hues: [180, 205, 160, 300, 45] },
   garden: { bg: ["#04100a", "#10301c"], ambient: "fireflies", target: "flower", hues: [330, 50, 280, 10, 200] },
@@ -37,7 +48,24 @@ const STYLES = {
   chunky: { sat: 95, light: 56, additive: false, outline: true, size: 1.5 },
 };
 
-const DIFFICULTY = {
+/** Where a baddie is shielded. "level" is whatever the difficulty gives. */
+type Guard = "none" | "front" | "back" | "all" | "level" | "tail" | "spin";
+
+interface DifficultySpec {
+  speed: number;
+  size: number;
+  magnet: number;
+  touchPops: boolean;
+  count: number;
+  chase: number;
+  turn: number;
+  drift: number;
+  ko: number;
+  cool: number;
+  guard: Guard;
+}
+
+const DIFFICULTY: Record<Difficulty, DifficultySpec> = {
   easy: { speed: 0.5, size: 1.4, magnet: 1, touchPops: true, count: 7, chase: 13, turn: 1.4, drift: 8, ko: 2, cool: 0.9, guard: "none" },
   medium: { speed: 1, size: 1, magnet: 0, touchPops: true, count: 9, chase: 19, turn: 2, drift: 13, ko: 3, cool: 1.4, guard: "front" },
   hard: { speed: 1.7, size: 0.75, magnet: 0, touchPops: false, count: 11, chase: 26, turn: 2.6, drift: 19, ko: 4, cool: 2, guard: "back" },
@@ -82,7 +110,20 @@ const DANGER = {
  * Weapons, picked up as floating orbs. One replaces the dash until its shots
  * run out. Shots obey a chaser's shield as a dash does, except the comet.
  */
-const WEAPONS = {
+interface WeaponSpec {
+  name: string;
+  hue: number;
+  ammo: number;
+  shots: number;
+  fan: number;
+  speed: number;
+  life: number;
+  r: number;
+  bounces: number;
+  pierce: boolean;
+}
+
+const WEAPONS: Record<OrbKind, WeaponSpec> = {
   // A fan of short-range bolts.
   spread: { name: "Multi shot", hue: 25, ammo: 6, shots: 5, fan: 0.26, speed: 115, life: 0.55, r: 1.3, bounces: 0, pierce: false },
   // One slow ball that bounces off the walls, and so can come at a chaser from behind.
@@ -90,6 +131,9 @@ const WEAPONS = {
   // One fast shot that goes through everything, shields included.
   comet: { name: "Comet", hue: 275, ammo: 3, shots: 1, fan: 0, speed: 175, life: 1.6, r: 2.8, bounces: 0, pierce: true },
 };
+const ORB_KINDS = Object.keys(WEAPONS) as OrbKind[];
+/** The weapons a player holds any of. */
+const kindsOf = (mods: Mods) => ORB_KINDS.filter((kind) => mods[kind]);
 const PICKUP_LIFE = 20;
 /** How many of one weapon stack, and the most shots a player can bank. */
 const MAX_STACK = 3;
@@ -109,7 +153,17 @@ const STRAY_LIFE = 10;
  * "level" is the shield the difficulty gives, "all" is armour all the way
  * round. Worth is what one feeds whoever finishes it.
  */
-const BADDIES = {
+interface BaddieSpec {
+  r: number;
+  pace: number;
+  turn: number;
+  guard: Guard;
+  hue: number;
+  worth: number;
+  boss?: boolean;
+}
+
+const BADDIES: Record<BaddieKind, BaddieSpec> = {
   chaser: { r: 5, pace: 1, turn: 1, guard: "level", hue: 320, worth: 2 },
   // Keeps its distance, circles, and fires slow bolts a burst can snuff out.
   shooter: { r: 4.4, pace: 0.8, turn: 1.6, guard: "none", hue: 20, worth: 3 },
@@ -134,7 +188,7 @@ const BADDIES = {
   // Slow, and it fills the place with rings of bolts, each with one gap to get through.
   warden: { r: 9.5, pace: 0.35, turn: 0.6, guard: "front", hue: 40, worth: 12, boss: true },
 };
-const BOSS_NAMES = { boss: "Boss!", worm: "Dragon!", spinner: "Spinner!", twin: "Twins!", warden: "Warden!" };
+const BOSS_NAMES: Partial<Record<BaddieKind, string>> = { boss: "Boss!", worm: "Dragon!", spinner: "Spinner!", twin: "Twins!", warden: "Warden!" };
 const SPIN_GAP = 1.2;
 const TWIN_TIME = 5;
 const VERSUS_TIME = 60;
@@ -142,7 +196,7 @@ const WORM_R = 3.7;
 /** How long a full-charge blast leaves a player unable to charge another. */
 const BLAST_REST = 4;
 /** Which of them turn up outside a quest. Easy stays as gentle as it was. */
-const MIX = {
+const MIX: Record<Difficulty, BaddieKind[]> = {
   easy: ["chaser"],
   medium: ["chaser", "chaser", "thief", "splitter"],
   hard: ["chaser", "shooter", "thief", "splitter", "armoured"],
@@ -161,64 +215,76 @@ const QUEST_HEARTS = 3;
 const MAX_HEARTS = 5;
 const QUEST_STORE = "padjoy.quest.best";
 
-const players = new Map();
-const particles = [];
-const targets = [];
-const floaters = [];
-const ambient = [];
+const players = new Map<string, Player>();
+const particles: Particle[] = [];
+const targets: Target[] = [];
+const floaters: Floater[] = [];
+const ambient: Mote[] = [];
 let joined = 0;
 let popStep = 0;
 let tapStep = 0;
 let spawnWait = 0;
 let spawned = 0;
-const rockets = [];
-const chasers = [];
-const drifters = [];
+const rockets: Rocket[] = [];
+const chasers: Baddie[] = [];
+const drifters: Drifter[] = [];
 /** Buddies knocked loose, for anyone to gather up before they fade. */
-const strays = [];
+const strays: Stray[] = [];
 let chaserWait = 4;
-const pickups = [];
-const shots = [];
+const pickups: Pickup[] = [];
+const shots: Shot[] = [];
 let pickupWait = 8;
 /** What shooters and bosses fire. */
-const bolts = [];
+const bolts: Bolt[] = [];
 /** Where carried points can be made safe, while it's open. */
-let bank = null;
+let bank: Bank | null = null;
 let bankWait = 10;
 /** The quest: waves of baddies, shared hearts, and the best wave reached. */
-const quest = { wave: 0, queue: [], fighting: false, rest: 3, spawnIn: 0, hearts: QUEST_HEARTS, over: 0, wipe: false, best: 0 };
+const quest = { wave: 0, queue: [] as BaddieKind[], fighting: false, rest: 3, spawnIn: 0, hearts: QUEST_HEARTS, over: 0, wipe: false, best: 0, gone: 0 };
 try {
   quest.best = Number(localStorage.getItem(QUEST_STORE)) || 0;
 } catch {
   // No storage: the best wave lasts for this visit.
 }
-let mode = null;
+let mode: Play | null = null;
 /** Fingers come and go, so they share one rest after a big blast. */
 let touchTired = 0;
 /** A versus round: a minute to out-score everyone, then a breather. */
-const versus = { running: false, time: 0, rest: 0, winner: null, tie: false };
+const versus = { running: false, time: 0, rest: 0, winner: null as Player | null, tie: false };
 /** A dungeon tile's side, in U. */
 const TILE = 6;
 const DUNGEON_STORE = "padjoy.dungeon.v1";
 /** How long a player can be off the screen before a bubble fetches it. */
 const AWAY_AFTER = 1.2;
 /** The dungeon's map while one is being played, and where the screen is on it. */
-let maze = null;
+let maze: MazeMap | null = null;
 const cam = { x: 0, y: 0 };
 /** The player the screen follows: the one furthest along. */
-let lead = null;
-const dungeon = { level: 0, gems: 0, kos: 0, secrets: 0, keys: new Set(), done: 0, result: null, homeHold: 0, homeArmed: false, stars: {}, detail: {} };
+let lead: Player | null = null;
+const dungeon = {
+  level: 0,
+  gems: 0,
+  kos: 0,
+  secrets: 0,
+  keys: new Set<number>(),
+  done: 0,
+  result: null as LevelResult | null,
+  homeHold: 0,
+  homeArmed: false,
+  stars: {} as Record<number, number>,
+  detail: {} as Record<number, LevelDetail>,
+};
 /** Door and key colours. */
 const KEY_HUES = [48, 320];
 /** What each player has banked and bought, kept by the player's id so it is there next time. */
 const LEDGER_STORE = "padjoy.ledger.v1";
-let ledger = {};
+let ledger: Record<string, LedgerEntry> = {};
 try {
   ledger = JSON.parse(localStorage.getItem(LEDGER_STORE) || "{}") || {};
 } catch {
   // No storage: points and perks last for this visit.
 }
-function saveLedger(p) {
+function saveLedger(p: Player) {
   ledger[p.id] = { points: p.points, perks: p.perks };
   try {
     localStorage.setItem(LEDGER_STORE, JSON.stringify(ledger));
@@ -233,23 +299,23 @@ try {
 } catch {
   // No storage, or a damaged save: every level but the first is locked again.
 }
-let jar = [];
+let jar: number[] = [];
 let celebrating = 0;
 let celebrateTick = 0;
 let cornerHold = 0;
 let cornerLatch = false;
 let clock = 0;
 
-const rand = (a, b) => a + Math.random() * (b - a);
-const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
-const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const rand = (a: number, b: number) => a + Math.random() * (b - a);
+const wrap = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
+const pick = <T>(list: readonly T[]): T => list[Math.floor(Math.random() * list.length)]!;
 /** A dungeon level's own theme, unless the player has picked one since coming to the dungeon. */
 const levelTheme = () => (maze && maze.theme && !themePinned ? maze.theme : null);
 const theme = () => THEMES[levelTheme() || settings.theme];
 const style = () => STYLES[settings.style];
 const difficulty = () => DIFFICULTY[settings.difficulty];
 
-function color(hue, alpha = 1, lighter = 0) {
+function color(hue: number, alpha = 1, lighter = 0) {
   const s = style();
   return `hsla(${hue}, ${s.sat}%, ${Math.min(96, s.light + lighter)}%, ${alpha})`;
 }
@@ -286,7 +352,7 @@ function syncTheme() {
   paintBackground();
 }
 
-function applySettings(key) {
+function applySettings(key?: SettingKey) {
   if (key === "theme") {
     // A theme chosen by hand is kept, over any a dungeon level would bring.
     themePinned = true;
@@ -326,7 +392,7 @@ function applySettings(key) {
 
 // ---------------------------------------------------------------- effects
 
-function spark(x, y, hue, speed, life, radius) {
+function spark(x: number, y: number, hue: number, speed: number, life: number, radius: number) {
   if (particles.length >= MAX_PARTICLES) {
     particles.shift();
   }
@@ -335,12 +401,12 @@ function spark(x, y, hue, speed, life, radius) {
   particles.push({ x, y, vx: Math.cos(angle) * v, vy: Math.sin(angle) * v, life, max: life, hue, r: radius });
 }
 
-function floater(text, x, y, hue, size = 12) {
+function floater(text: string, x: number, y: number, hue: number, size = 12) {
   floaters.push({ text, x, y, hue, size, life: 1.6, max: 1.6 });
 }
 
 /** A burst of colour that also pops any target it reaches. */
-function burst(x, y, hue, power = 1, player = null) {
+function burst(x: number, y: number, hue: number, power = 1, player: Player | null = null) {
   if (player?.bubble) {
     // Inside a bubble there is only a little sparkle to make.
     for (let i = 0; i < 6; i++) {
@@ -379,7 +445,7 @@ function burst(x, y, hue, power = 1, player = null) {
   }
 }
 
-function rumble(player, strong, weak, ms) {
+function rumble(player: Player | null | undefined, strong: number, weak: number, ms: number) {
   const level = RUMBLE[settings.rumble];
   const motor = player?.pad?.vibrationActuator;
   if (!level || !motor?.playEffect) {
@@ -406,7 +472,7 @@ function spawnTarget() {
   // Most are ordinary. Now and then comes a golden one, which sets off all
   // the others, or a big one, which takes several hits or one full charge.
   spawned += 1;
-  let kind = "normal";
+  let kind: TargetKind = "normal";
   if (spawned % 37 === 0 && !targets.some((t) => t.kind === "big")) {
     kind = "big";
   } else if (spawned % 25 === 0 && !targets.some((t) => t.kind === "gold")) {
@@ -428,7 +494,7 @@ function spawnTarget() {
 }
 
 /** A burst reached a target: a big one takes it as a hit, the rest pop. */
-function hitTarget(index, player, strength) {
+function hitTarget(index: number, player: Player | null | undefined, strength: number) {
   const t = targets[index];
   if (t.kind === "big") {
     t.hits -= strength;
@@ -445,7 +511,7 @@ function hitTarget(index, player, strength) {
   popTarget(index, player);
 }
 
-function popTarget(index, player) {
+function popTarget(index: number, player: Player | null | undefined) {
   const [t] = targets.splice(index, 1);
   for (let i = 0; i < 22; i++) {
     spark(t.x, t.y, t.hue + rand(-15, 15), 45, rand(0.5, 1.2), rand(0.8, 2));
@@ -501,7 +567,7 @@ function popTarget(index, player) {
  * Credits pops to whoever made them; enough of them hatch a buddy. Fingers
  * and the mouse have no body for a buddy to follow, so they earn none.
  */
-function feed(owner, hue, amount) {
+function feed(owner: Player | null | undefined, hue: number, amount: number) {
   if (!owner || owner.kind === "touch") {
     return;
   }
@@ -525,7 +591,7 @@ function owners() {
   return [...players.values()].filter((p) => p.kind !== "touch");
 }
 
-function updateBuddies(dt) {
+function updateBuddies(dt: number) {
   for (const owner of owners()) {
     // A full line of buddies takes off as fireworks, and leaves a gold star.
     if (owner.paradeIn > 0) {
@@ -542,7 +608,7 @@ function updateBuddies(dt) {
         rumble(owner, 1, 1, 700);
       }
     }
-    let leader = owner;
+    let leader: Point = owner;
     let gap = (owner.r * 0.8 + 2.4) * U;
     for (const b of owner.buddies) {
       const dx = leader.x - b.x;
@@ -576,7 +642,7 @@ function updateBuddies(dt) {
   }
 }
 
-function updateTargets(dt) {
+function updateTargets(dt: number) {
   const d = difficulty();
   if (settings.play === "poke" || inHub()) {
     return;
@@ -656,21 +722,21 @@ function danger() {
  * asleep, or the grown-up in the settings panel. So a toddler who only
  * presses buttons is never chased or hurt.
  */
-function canBeChased(p) {
+function canBeChased(p: Player) {
   return p.kind !== "touch" && !p.auto && !p.asleep && !p.driving && p.ko <= 0 && !p.bubble;
 }
 
-function canBeHurt(p) {
+function canBeHurt(p: Player) {
   return canBeChased(p) && p.safe <= 0 && p.dash <= 0;
 }
 
-function score(p) {
+function score(p: Player) {
   return p.level * PARADE + p.buddies.length + p.feed / FEED;
 }
 
 /** A spot on the edge of the screen, as far from the players as it can find. */
-function edgeSpot() {
-  let best = null;
+function edgeSpot(): Point {
+  let best: Point = { x: 0, y: 0 };
   let bestDistance = -1;
   for (let i = 0; i < 8; i++) {
     const side = Math.floor(rand(0, 4));
@@ -692,7 +758,7 @@ function edgeSpot() {
 }
 
 /** A short, fast lunge. Nothing can hurt a dashing player, and it can strike a chaser. */
-function startDash(p, fire = true) {
+function startDash(p: Player, fire = true) {
   if (p.cool > 0 || p.ko > 0 || p.bubble) {
     return;
   }
@@ -715,7 +781,7 @@ function startDash(p, fire = true) {
 
 /** A baddie got a player: its buddies scatter, or with none to lose, it's out cold. */
 /** How many power-ups a player holds, counting each level of a stack. */
-function held(p) {
+function held(p: Player) {
   return Object.values(p.mods).reduce((sum, level) => sum + level, 0);
 }
 
@@ -724,15 +790,15 @@ function held(p) {
  * at random and rounded down, go to the winner. One more always falls as an
  * orb for anyone to take.
  */
-function plunder(winner, loser) {
+function plunder(winner: Player, loser: Player) {
   const total = held(loser);
   if (winner === loser || total <= held(winner)) {
     return;
   }
-  const pile = Object.keys(loser.mods).flatMap((kind) => Array(loser.mods[kind]).fill(kind));
+  const pile = kindsOf(loser.mods).flatMap((kind) => Array<OrbKind>(loser.mods[kind] ?? 0).fill(kind));
   for (let i = pile.length - 1; i > 0; i--) {
     const j = Math.floor(rand(0, i + 1));
-    [pile[i], pile[j]] = [pile[j], pile[i]];
+    [pile[i], pile[j]] = [pile[j]!, pile[i]!];
   }
   const stolen = pile.splice(0, Math.floor(total / 2));
   const dropped = pile.splice(0, 1);
@@ -742,7 +808,7 @@ function plunder(winner, loser) {
     loser.mods[kind] = (loser.mods[kind] || 0) + 1;
   }
   loser.ammo = pile.length ? Math.max(1, Math.round((loser.ammo * pile.length) / total)) : 0;
-  loser.weapon = pile.length ? (pile.includes(loser.weapon) ? loser.weapon : pile[0]) : null;
+  loser.weapon = loser.weapon && pile.includes(loser.weapon) ? loser.weapon : pile[0] || null;
   for (const kind of stolen) {
     winner.mods[kind] = Math.min(MAX_STACK, (winner.mods[kind] || 0) + 1);
     winner.weapon = kind;
@@ -761,7 +827,7 @@ function plunder(winner, loser) {
   }
 }
 
-function hurt(p, fromX, fromY, by = null) {
+function hurt(p: Player, fromX: number, fromY: number, by: Player | null = null) {
   if (p.shield > 0) {
     // A bought shield takes the blow, and is a while coming back.
     p.shield = 0;
@@ -835,7 +901,7 @@ function scoring() {
 }
 
 /** What a player's pops are worth just now. */
-function mult(p) {
+function mult(p: Player) {
   return Math.min(MAX_MULT, 1 + Math.floor(p.streak / STREAK_STEP));
 }
 
@@ -844,7 +910,7 @@ function mult(p) {
  * worth more, but a hit empties the pot: only the bank makes it safe, and
  * banking starts the streak again.
  */
-function award(p, base) {
+function award(p: Player | null | undefined, base: number) {
   if (!p || p.kind === "touch" || !scoring()) {
     return;
   }
@@ -861,7 +927,7 @@ function inHub() {
   return maze !== null && !dungeon.level;
 }
 
-function updateBank(dt) {
+function updateBank(dt: number) {
   if (inHub()) {
     bank = null;
     return;
@@ -907,14 +973,15 @@ function updateBank(dt) {
 }
 
 /** A new baddie: in from the edge, or already in play at a given spot. */
-function spawnBaddie(kind, x, y, pair = null) {
-  const born = x !== undefined;
+function spawnBaddie(kind: BaddieKind, x?: number, y?: number, pair: Baddie | null = null) {
+  const born = x !== undefined && y !== undefined;
   const spot = born ? { x, y } : edgeSpot();
   const tier = maze ? dungeon.level / 4 : quest.wave / 5;
   const rank = Math.max(1, Math.floor(tier));
-  const hp = { boss: 4 + 2 * rank, worm: 3, spinner: 4 + rank, twin: 3, warden: 4 + 2 * rank }[kind] || 1;
+  const tough: Partial<Record<BaddieKind, number>> = { boss: 4 + 2 * rank, worm: 3, spinner: 4 + rank, twin: 3, warden: 4 + 2 * rank };
+  const hp = tough[kind] || 1;
   const length = kind === "worm" ? 6 + 2 * rank : 0;
-  const c = {
+  const c: Baddie = {
     kind,
     x: spot.x,
     y: spot.y,
@@ -930,7 +997,7 @@ function spawnBaddie(kind, x, y, pair = null) {
     maxHp: hp,
     fire: rand(2, 3.5),
     spin: Math.random() < 0.5 ? -1 : 1,
-    trick: false,
+    trick: 0,
     cracked: false,
     loot: [],
     flee: null,
@@ -944,13 +1011,13 @@ function spawnBaddie(kind, x, y, pair = null) {
   };
   chasers.push(c);
   if (kind === "twin" && !pair) {
-    c.twin = born ? spawnBaddie(kind, x + 16 * U, y, c) : spawnBaddie(kind, undefined, undefined, c);
+    c.twin = born ? spawnBaddie(kind, spot.x + 16 * U, spot.y, c) : spawnBaddie(kind, undefined, undefined, c);
   }
   return c;
 }
 
 /** Little ones thrown out to either side of a baddie. */
-function hatchMinis(c) {
+function hatchMinis(c: Baddie) {
   for (const side of [-1, 1]) {
     const angle = c.heading + (side * Math.PI) / 2;
     const m = spawnBaddie("mini", c.x, c.y);
@@ -961,7 +1028,7 @@ function hatchMinis(c) {
   }
 }
 
-function fireBolt(c, angle) {
+function fireBolt(c: Baddie, angle: number) {
   const speed = difficulty().chase * 1.5 * U;
   bolts.push({
     x: c.x + Math.cos(angle) * c.r * U,
@@ -972,7 +1039,7 @@ function fireBolt(c, angle) {
   });
 }
 
-function guardOf(c) {
+function guardOf(c: Baddie) {
   const guard = BADDIES[c.kind].guard;
   if (guard === "all") {
     return c.cracked ? "none" : "all";
@@ -987,7 +1054,7 @@ function guardOf(c) {
 }
 
 /** Whether a blow lands, coming in at this angle off the baddie's heading. */
-function isOpen(c, side, angle) {
+function isOpen(c: Baddie, side: number, angle: number) {
   const guard = guardOf(c);
   if (guard === "spin") {
     // The gaps are a quarter turn either side of where its shields point.
@@ -997,14 +1064,14 @@ function isOpen(c, side, angle) {
 }
 
 /** A blow that got through. It says whether that finished the baddie. */
-function strike(index, by, fromX, fromY) {
+function strike(index: number, by: Player | null, fromX: number, fromY: number) {
   const c = chasers[index];
   if (c.flinch > 0 || c.tail.length || c.down > 0) {
     return false;
   }
   c.hp -= 1;
   if (c.hp <= 0) {
-    const other = c.kind === "twin" && chasers.includes(c.twin) ? c.twin : null;
+    const other = c.kind === "twin" && c.twin && chasers.includes(c.twin) ? c.twin : null;
     if (other && other.down <= 0) {
       // One twin down: it lies there a few seconds, for the other to be put down too.
       c.down = TWIN_TIME;
@@ -1037,7 +1104,7 @@ function strike(index, by, fromX, fromY) {
   return false;
 }
 
-function killChaser(index, by) {
+function killChaser(index: number, by: Player | null) {
   const [c] = chasers.splice(index, 1);
   const kind = BADDIES[c.kind];
   chaserWait = 6;
@@ -1064,7 +1131,7 @@ function killChaser(index, by) {
   if (kind.boss) {
     audio.sfx.big(MAX_CHARGE);
     quest.hearts = Math.min(MAX_HEARTS, quest.hearts + 1);
-    pickups.push({ kind: pick(Object.keys(WEAPONS)), x: c.x, y: c.y, age: 0, phase: rand(0, 6) });
+    pickups.push({ kind: pick(ORB_KINDS), x: c.x, y: c.y, age: 0, phase: rand(0, 6) });
     for (const p of players.values()) {
       rumble(p, 1, 0.7, 500);
     }
@@ -1085,12 +1152,12 @@ function resetQuest() {
 }
 
 /** Who a wave sends: each new kind arrives in its own wave, then joins the mix. */
-function waveList(n) {
+function waveList(n: number) {
   if (n % 5 === 0) {
     // The bosses take turns.
     return [BOSSES[(n / 5 - 1) % BOSSES.length]];
   }
-  const pool = ["chaser"];
+  const pool: BaddieKind[] = ["chaser"];
   if (n >= 2) pool.push("thief");
   if (n >= 3) pool.push("splitter");
   if (n >= 4) pool.push("shooter");
@@ -1123,7 +1190,7 @@ function endQuest() {
   audio.say("Good try!", { queue: true });
 }
 
-function updateQuest(dt) {
+function updateQuest(dt: number) {
   if (quest.over > 0) {
     if (quest.wipe) {
       quest.wipe = false;
@@ -1166,7 +1233,7 @@ function updateQuest(dt) {
   if (quest.queue.length) {
     quest.spawnIn -= dt;
     if (quest.spawnIn <= 0 && chasers.length < cap) {
-      spawnBaddie(quest.queue.shift());
+      spawnBaddie(quest.queue.shift() || "chaser");
       quest.spawnIn = 2.2;
     }
   } else if (!chasers.length) {
@@ -1186,7 +1253,7 @@ function updateQuest(dt) {
 }
 
 /** Which piece of a dragon's tail a circle touches, the tip first, or -1. */
-function wormTouch(c, x, y, r) {
+function wormTouch(c: Baddie, x: number, y: number, r: number) {
   for (let n = c.tail.length - 1; n >= 0; n--) {
     if (Math.hypot(c.tail[n].x - x, c.tail[n].y - y) < r + WORM_R * U) {
       return n;
@@ -1196,8 +1263,11 @@ function wormTouch(c, x, y, r) {
 }
 
 /** The tip of the tail comes off. With the last piece gone, the head can be struck. */
-function popTail(c, by) {
+function popTail(c: Baddie, by: Player | null) {
   const piece = c.tail.pop();
+  if (!piece) {
+    return;
+  }
   c.tailSafe = 0.35;
   for (let n = 0; n < 26; n++) {
     spark(piece.x, piece.y, GOLD_HUE + rand(-20, 20), 65, rand(0.4, 1), rand(0.8, 1.8));
@@ -1215,9 +1285,9 @@ function popTail(c, by) {
 }
 
 /** The tail follows the head in a line, and hurts whoever runs into it. */
-function updateWorm(c, dt) {
+function updateWorm(c: Baddie, dt: number) {
   c.tailSafe = Math.max(0, c.tailSafe - dt);
-  let leader = c;
+  let leader: Point = c;
   let gap = (c.r * 0.8 + WORM_R) * U;
   for (const piece of c.tail) {
     const dx = leader.x - piece.x;
@@ -1266,7 +1336,7 @@ function updateWorm(c, dt) {
   }
 }
 
-function nearestEdge(c) {
+function nearestEdge(c: Baddie) {
   if (maze && c.home) {
     // In a dungeon there is no edge to run for: it makes for its den.
     return c.home;
@@ -1277,12 +1347,12 @@ function nearestEdge(c) {
 }
 
 /** Moves one baddie the way its kind does. */
-function steerBaddie(c, i, prey, dt, ramp) {
+function steerBaddie(c: Baddie, i: number, prey: Player[], dt: number, ramp: number) {
   const d = difficulty();
   const kind = BADDIES[c.kind];
   let pace = d.chase * kind.pace * ramp * U;
   let turn = d.turn * kind.turn;
-  let goal = prey.length ? prey[i % prey.length] : null;
+  let goal: Point | null = prey[i % prey.length] || null;
   if (c.kind === "thief") {
     if (c.loot.length) {
       goal = c.flee;
@@ -1334,7 +1404,7 @@ function steerBaddie(c, i, prey, dt, ramp) {
     c.fire -= dt;
     if (c.fire <= 0) {
       c.fire = (rage ? 2.4 : 3.8) / ramp;
-      c.trick = ((c.trick || 0) + 1) % 3;
+      c.trick = (c.trick + 1) % 3;
       if (c.trick === 1 && chasers.length < 6) {
         hatchMinis(c);
         audio.sfx.growl();
@@ -1403,7 +1473,7 @@ function steerBaddie(c, i, prey, dt, ramp) {
  * plus bouncer is bouncing balls, and a comet on top sends them through
  * shields. A second or third of the same kind makes its trait stronger.
  */
-function volley(p, angles) {
+function volley(p: Player, angles: number[]) {
   const { spread = 0, bouncer = 0, comet = 0 } = p.mods;
   const mixed = spread && (bouncer || comet);
   const speed = comet ? WEAPONS.comet.speed : spread ? WEAPONS.spread.speed : WEAPONS.bouncer.speed;
@@ -1417,7 +1487,7 @@ function volley(p, angles) {
       vx: Math.cos(angle) * speed * U,
       vy: Math.sin(angle) * speed * U,
       r: size,
-      hue: WEAPONS[p.weapon].hue,
+      hue: WEAPONS[p.weapon || "spread"].hue,
       life,
       bounces: bouncer * WEAPONS.bouncer.bounces,
       pierce: comet > 0,
@@ -1426,13 +1496,13 @@ function volley(p, angles) {
       last: null,
     });
   }
-  for (const kind of Object.keys(p.mods)) {
+  for (const kind of kindsOf(p.mods)) {
     audio.sfx.shoot(kind);
   }
 }
 
 /** Uses up shots; with none left the weapons are gone and the dash is back. */
-function spend(p, amount) {
+function spend(p: Player, amount: number) {
   p.ammo -= amount;
   if (p.ammo <= 0) {
     p.weapon = null;
@@ -1442,7 +1512,7 @@ function spend(p, amount) {
 }
 
 /** Fires what a player holds, the way it is steering or facing. */
-function shoot(p) {
+function shoot(p: Player) {
   const count = p.mods.spread ? 3 + p.mods.spread * 2 : 1;
   const push = Math.hypot(p.moveX, p.moveY);
   const aim = push > 0.3 ? Math.atan2(p.moveY, p.moveX) : Math.atan2(p.faceY, p.faceX);
@@ -1464,7 +1534,7 @@ function shoot(p) {
  * A fully charged explosion from a player holding a weapon: the weapon fires
  * all the way round. It costs as much as a few ordinary shots.
  */
-function nova(p) {
+function nova(p: Player) {
   const count = NOVA_SHOTS + (p.mods.spread || 0) * 4;
   const turn = rand(0, Math.PI * 2);
   const angles = [];
@@ -1475,17 +1545,18 @@ function nova(p) {
   spend(p, NOVA_COST);
   // And it burns up one of the power-ups that made it.
   if (p.weapon) {
-    p.mods[p.weapon] -= 1;
-    if (!p.mods[p.weapon]) {
+    const left = (p.mods[p.weapon] ?? 0) - 1;
+    p.mods[p.weapon] = left;
+    if (left <= 0) {
       delete p.mods[p.weapon];
-      p.weapon = Object.keys(p.mods)[0] || null;
+      p.weapon = kindsOf(p.mods)[0] || null;
       p.ammo = p.weapon ? p.ammo : 0;
     }
   }
   p.fierce = 0.6;
 }
 
-function updateWeapons(dt) {
+function updateWeapons(dt: number) {
   // Orbs turn up now and then, while someone with an avatar is playing.
   const wanted = settings.powerups === "on" && settings.play !== "poke";
   const stocked = wanted && !inHub();
@@ -1500,7 +1571,7 @@ function updateWeapons(dt) {
     pickupWait -= dt;
     if (pickupWait <= 0) {
       pickupWait = rand(10, 18);
-      pickups.push({ kind: pick(Object.keys(WEAPONS)), ...(nearSpot() || { x: rand(0.15, 0.85) * W, y: rand(0.2, 0.75) * H }), age: 0, phase: rand(0, 6) });
+      pickups.push({ kind: pick(ORB_KINDS), ...(nearSpot() || { x: rand(0.15, 0.85) * W, y: rand(0.2, 0.75) * H }), age: 0, phase: rand(0, 6) });
     }
   }
   for (let i = pickups.length - 1; i >= 0; i--) {
@@ -1666,7 +1737,7 @@ function updateWeapons(dt) {
 }
 
 /** A burst pushes baddies away; it can't finish them. */
-function shove(x, y, reach, power) {
+function shove(x: number, y: number, reach: number, power: number) {
   for (const c of chasers) {
     const dx = c.x - x;
     const dy = c.y - y;
@@ -1710,7 +1781,7 @@ function shove(x, y, reach, power) {
   }
 }
 
-function updateBaddies(dt) {
+function updateBaddies(dt: number) {
   const d = difficulty();
   const questing = settings.play === "quest";
   // A quest sends its own baddies, and more spike balls the further it goes.
@@ -1785,7 +1856,7 @@ function updateBaddies(dt) {
     if (c.age < 1) {
       continue;
     }
-    if (c.loot.length && Math.hypot(c.x - c.flee.x, c.y - c.flee.y) < 4 * U) {
+    if (c.loot.length && c.flee && Math.hypot(c.x - c.flee.x, c.y - c.flee.y) < 4 * U) {
       // The thief got away, and what it took is gone.
       chasers.splice(i, 1);
       quest.gone += 1;
@@ -1945,8 +2016,9 @@ function updateBaddies(dt) {
  * Moves a circle out of any wall it has sunk into, and says which way it was
  * pushed, or null when it touched nothing. Outside a dungeon there are no walls.
  */
-function pushOut(o, r) {
-  if (!maze) {
+function pushOut(o: Point, r: number) {
+  const map = maze;
+  if (!map) {
     return null;
   }
   const t = TILE * U;
@@ -1958,7 +2030,7 @@ function pushOut(o, r) {
   const y1 = Math.floor((o.y + r) / t);
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
-      if (!isSolid(maze, tx, ty)) {
+      if (!isSolid(map, tx, ty)) {
         continue;
       }
       const dx = o.x - Math.max(tx * t, Math.min(tx * t + t, o.x));
@@ -1979,7 +2051,7 @@ function pushOut(o, r) {
           { x: 1, y: 0, far: tx * t + t - o.x },
           { x: 0, y: -1, far: o.y - ty * t },
           { x: 0, y: 1, far: ty * t + t - o.y },
-        ].filter((side) => !isSolid(maze, tx + side.x, ty + side.y));
+        ].filter((side) => !isSolid(map, tx + side.x, ty + side.y));
         sides.sort((a, b) => a.far - b.far);
         if (sides.length) {
           o.x += sides[0].x * (sides[0].far + r);
@@ -1994,7 +2066,7 @@ function pushOut(o, r) {
 }
 
 /** Turns back something that has run into a wall. It says whether one was hit. */
-function bounceOff(o, r) {
+function bounceOff(o: Mover, r: number) {
   const hit = pushOut(o, r);
   if (!hit) {
     return false;
@@ -2008,39 +2080,45 @@ function bounceOff(o, r) {
   return true;
 }
 
-function mazeCell(o) {
-  return cellAt(maze, o.x / (TILE * U), o.y / (TILE * U));
+function mazeCell(o: Point) {
+  const map = maze;
+  if (!map) {
+    return 0;
+  }
+  return cellAt(map, o.x / (TILE * U), o.y / (TILE * U));
 }
 
 /** Where to head for, to reach a goal: the goal, or in a maze the next cell on the way. */
-function via(o, goal) {
-  if (!maze) {
+function via(o: Point, goal: Point) {
+  const map = maze;
+  if (!map) {
     return goal;
   }
   const from = mazeCell(o);
   const to = mazeCell(goal);
-  const next = from === to ? -1 : toward(maze, from, to);
+  const next = from === to ? -1 : toward(map, from, to);
   if (next < 0) {
     return goal;
   }
-  const at = middle(maze, next);
+  const at = middle(map, next);
   return { x: at.x * TILE * U, y: at.y * TILE * U };
 }
 
 /** A spot in the open near the players, for something new to turn up at. Null outside a dungeon. */
 function nearSpot() {
-  if (!maze) {
+  const map = maze;
+  if (!map) {
     return null;
   }
   const at = mazeCell(lead || { x: cam.x + VW / 2, y: cam.y + VH / 2 });
-  const walk = distances(maze, at);
-  let cx = at % maze.cols;
-  let cy = Math.floor(at / maze.cols);
+  const walk = distances(map, at);
+  let cx = at % map.cols;
+  let cy = Math.floor(at / map.cols);
   for (let tries = 0; tries < 8; tries++) {
     // Somewhere a few cells' walk away: not behind a locked door or a sealed wall.
-    const x = Math.max(0, Math.min(maze.cols - 1, (at % maze.cols) + Math.round(rand(-2.4, 2.4))));
-    const y = Math.max(0, Math.min(maze.rows - 1, Math.floor(at / maze.cols) + Math.round(rand(-1.4, 1.4))));
-    if (walk[y * maze.cols + x] >= 0 && walk[y * maze.cols + x] <= 5) {
+    const x = Math.max(0, Math.min(map.cols - 1, (at % map.cols) + Math.round(rand(-2.4, 2.4))));
+    const y = Math.max(0, Math.min(map.rows - 1, Math.floor(at / map.cols) + Math.round(rand(-1.4, 1.4))));
+    if (walk[y * map.cols + x] >= 0 && walk[y * map.cols + x] <= 5) {
       cx = x;
       cy = y;
       break;
@@ -2050,11 +2128,11 @@ function nearSpot() {
 }
 
 /** A resized screen changes U, and so the size of the dungeon and all that is in it. */
-function rescale(k) {
+function rescale(k: number) {
   if (!Number.isFinite(k) || k === 1) {
     return;
   }
-  const lists = [players.values(), chasers, drifters, targets, pickups, strays, shots, bolts, particles, floaters, rockets];
+  const lists: Iterable<Point & { buddies?: Point[]; tail?: Point[]; home?: Point }>[] = [players.values(), chasers, drifters, targets, pickups, strays, shots, bolts, particles, floaters, rockets];
   for (const list of lists) {
     for (const o of list) {
       o.x *= k;
@@ -2094,7 +2172,7 @@ function unlocked() {
 }
 
 /** Opens a level's maze, or with 0 the map room: beside a level's door, if one is given. */
-function loadDungeon(level, from = 0) {
+function loadDungeon(level: number, from = 0) {
   maze = level ? buildLevel(level) : buildHub();
   const t = TILE * U;
   W = maze.tw * t;
@@ -2171,7 +2249,7 @@ function leaveDungeon() {
 }
 
 /** A straggler, or a player knocked out, is put in a bubble that floats to the others. */
-function bubbleUp(p) {
+function bubbleUp(p: Player) {
   p.bubble = true;
   p.ko = 0;
   p.bubbleAge = 0;
@@ -2186,7 +2264,7 @@ function bubbleUp(p) {
   audio.sfx.bounce();
 }
 
-function popBubble(p) {
+function popBubble(p: Player) {
   if (!p.bubble || p.bubbleAge < 0.6) {
     return;
   }
@@ -2202,7 +2280,7 @@ function popBubble(p) {
 }
 
 /** A bubble drifts over the walls to whoever is in front, and bobs beside them. */
-function floatBubble(p, dt) {
+function floatBubble(p: Player, dt: number) {
   p.bubbleAge += dt;
   if (!lead || lead === p) {
     return;
@@ -2217,17 +2295,21 @@ function floatBubble(p, dt) {
 
 /** Who the screen follows: of those steering, whoever is nearest the way out. */
 function pickLead() {
+  const map = maze;
+  if (!map) {
+    return null;
+  }
   const bodies = [...players.values()].filter((p) => p.kind !== "touch" && !p.bubble);
   const steering = bodies.filter((p) => !p.auto && !p.asleep);
   const pool = steering.length ? steering : bodies;
   if (!pool.length) {
     return null;
   }
-  const keep = pool.includes(lead) ? lead : pool[0];
-  if (!maze.exit) {
+  const keep = lead && pool.includes(lead) ? lead : pool[0]!;
+  if (!map.exit) {
     return keep;
   }
-  const far = distances(maze, cellAt(maze, maze.exit.x, maze.exit.y));
+  const far = distances(map, cellAt(map, map.exit.x, map.exit.y));
   let best = keep;
   for (const p of pool) {
     // It takes a clear two cells' start to take the lead from someone.
@@ -2239,7 +2321,7 @@ function pickLead() {
 }
 
 /** Keeps the best of each thing a level has been finished with, for the map room to show. */
-function saveStars(level, stars, result) {
+function saveStars(level: number, stars: number, result: LevelResult) {
   const was = dungeon.detail[level] || { gems: 0, secrets: 0, clean: false };
   dungeon.stars[level] = Math.max(stars, dungeon.stars[level] || 0);
   dungeon.detail[level] = {
@@ -2258,9 +2340,13 @@ function saveStars(level, stars, result) {
 
 /** Someone reached the way out: a star for that, one for every gem, one if nobody was knocked out. */
 function finishLevel() {
-  const total = maze.gems.length;
+  const map = maze;
+  if (!map) {
+    return;
+  }
+  const total = map.gems.length;
   const stars = 1 + (dungeon.gems >= total ? 1 : 0) + (dungeon.kos === 0 ? 1 : 0);
-  dungeon.result = { level: dungeon.level, stars, gems: dungeon.gems, total, kos: dungeon.kos, secrets: dungeon.secrets, hidden: maze.treasures.length };
+  dungeon.result = { level: dungeon.level, stars, gems: dungeon.gems, total, kos: dungeon.kos, secrets: dungeon.secrets, hidden: map.treasures.length };
   dungeon.done = 6;
   saveStars(dungeon.level, stars, dungeon.result);
   chasers.length = 0;
@@ -2277,8 +2363,9 @@ function finishLevel() {
   }
 }
 
-function updateDungeon(dt) {
-  if (!maze) {
+function updateDungeon(dt: number) {
+  const map = maze;
+  if (!map) {
     return;
   }
   const t = TILE * U;
@@ -2339,7 +2426,7 @@ function updateDungeon(dt) {
   const steering = live.filter((p) => !p.auto && !p.asleep && p.ko <= 0);
 
   // The map room: standing at a door that's open goes in.
-  for (const door of maze.doors) {
+  for (const door of map.doors) {
     const open = door.level <= unlocked();
     const there = open && steering.some((p) => Math.hypot(p.x - door.x * t, p.y - door.y * t) < 6 * U);
     door.hold = there ? (door.hold || 0) + dt : 0;
@@ -2350,16 +2437,16 @@ function updateDungeon(dt) {
     }
   }
   // The shop: standing on something a player can afford buys it.
-  for (const entry of maze.shop) {
+  for (const entry of map.shop) {
     const buyer = steering.find((p) => Math.hypot(p.x - entry.x * t, p.y - entry.y * t) < 5 * U);
     const can = buyer && scoring() && buyer.points >= entry.cost && (entry.item === "orb" || !buyer.perks[entry.item]);
     entry.hold = can ? (entry.hold || 0) + dt : 0;
     entry.buyer = buyer || null;
-    if (entry.hold > 1.2) {
+    if (buyer && entry.hold > 1.2) {
       entry.hold = 0;
       buyer.points -= entry.cost;
       if (entry.item === "orb") {
-        pickups.push({ kind: pick(Object.keys(WEAPONS)), x: buyer.x, y: buyer.y, age: 1, phase: rand(0, 6) });
+        pickups.push({ kind: pick(ORB_KINDS), x: buyer.x, y: buyer.y, age: 1, phase: rand(0, 6) });
       } else {
         buyer.perks[entry.item] = true;
         buyer.shield = buyer.perks.shield ? 1 : 0;
@@ -2375,7 +2462,7 @@ function updateDungeon(dt) {
     return;
   }
 
-  for (const key of maze.keys) {
+  for (const key of map.keys) {
     if (!key.taken && live.some((p) => Math.hypot(p.x - key.x * t, p.y - key.y * t) < (p.r + 2.5) * U)) {
       key.taken = true;
       dungeon.keys.add(key.colour);
@@ -2386,7 +2473,7 @@ function updateDungeon(dt) {
       }
     }
   }
-  for (const barrier of maze.barriers) {
+  for (const barrier of map.barriers) {
     // A door opens to anyone, once its key is found.
     const near = !barrier.open && barrier.kind !== "crack" && live.some((p) => Math.hypot(p.x - barrier.x * t, p.y - barrier.y * t) < 10 * U);
     if (near && barrier.kind === "door" && dungeon.keys.has(barrier.colour)) {
@@ -2395,7 +2482,7 @@ function updateDungeon(dt) {
       hint(barrier.kind === "door" ? "Find the key" : "Find the switch", barrier.x * t, barrier.y * t, barrier.kind === "door" ? KEY_HUES[barrier.colour] : 190);
     }
   }
-  for (const plate of maze.plates) {
+  for (const plate of map.plates) {
     // A gate is open while someone stands on its switch, and for a short run after.
     const pressed = [...players.values()].some((p) => p.kind !== "touch" && !p.bubble && Math.hypot(p.x - plate.x * t, p.y - plate.y * t) < 4.5 * U);
     if (pressed) {
@@ -2403,16 +2490,16 @@ function updateDungeon(dt) {
       if (!plate.barrier.open) {
         openBarrier(plate.barrier, 190);
       }
-    } else if (plate.left > 0) {
+    } else if (plate.left && plate.left > 0) {
       plate.left -= dt;
       if (plate.left <= 0) {
-        setBarrier(maze, plate.barrier, false);
+        setBarrier(map, plate.barrier, false);
         audio.sfx.clang();
       }
     }
     plate.pressed = pressed;
   }
-  for (const treasure of maze.treasures) {
+  for (const treasure of map.treasures) {
     const finder = treasure.taken ? null : live.find((p) => Math.hypot(p.x - treasure.x * t, p.y - treasure.y * t) < (p.r + 3) * U);
     if (finder) {
       treasure.taken = true;
@@ -2426,7 +2513,7 @@ function updateDungeon(dt) {
       }
     }
   }
-  for (const gem of maze.gems) {
+  for (const gem of map.gems) {
     const taker = gem.taken ? null : live.find((p) => Math.hypot(p.x - gem.x * t, p.y - gem.y * t) < (p.r + 2.5) * U);
     if (taker) {
       gem.taken = true;
@@ -2437,11 +2524,11 @@ function updateDungeon(dt) {
       for (let i = 0; i < 24; i++) {
         spark(gem.x * t, gem.y * t, 190 + rand(-20, 20), 55, rand(0.4, 1), rand(0.7, 1.6));
       }
-      floater(`${dungeon.gems}/${maze.gems.length}`, gem.x * t, gem.y * t, 190, 5);
+      floater(`${dungeon.gems}/${map.gems.length}`, gem.x * t, gem.y * t, 190, 5);
     }
   }
   // Baddies sleep in their dens until someone comes near.
-  for (const den of maze.dens) {
+  for (const den of map.dens) {
     if (settings.danger !== "off" && !den.awake && live.some((p) => Math.hypot(p.x - den.x * t, p.y - den.y * t) < 70 * U)) {
       den.awake = true;
       const c = spawnBaddie(den.kind, den.x * t, den.y * t);
@@ -2451,39 +2538,48 @@ function updateDungeon(dt) {
         c.twin.age = 0;
         c.twin.home = c.home;
       }
-      if (BOSS_NAMES[den.kind]) {
-        audio.say(BOSS_NAMES[den.kind], { urgent: true });
+      const name = BOSS_NAMES[den.kind];
+      if (name) {
+        audio.say(name, { urgent: true });
       }
       audio.sfx.growl();
     }
   }
   // The way home: standing on the start again, after having left it.
-  const home = steering.some((p) => Math.hypot(p.x - maze.start.x * t, p.y - maze.start.y * t) < 5 * U);
+  const home = steering.some((p) => Math.hypot(p.x - map.start.x * t, p.y - map.start.y * t) < 5 * U);
   dungeon.homeArmed ||= steering.length > 0 && !home;
   dungeon.homeHold = home && dungeon.homeArmed ? dungeon.homeHold + dt : 0;
   if (dungeon.homeHold > 1.5) {
     loadDungeon(0, dungeon.level);
     return;
   }
-  if (exitSealed() && live.some((p) => Math.hypot(p.x - maze.exit.x * t, p.y - maze.exit.y * t) < 9 * U)) {
-    hint("Beat the boss first", maze.exit.x * t, maze.exit.y * t - 7 * U, 355);
+  const exit = map.exit;
+  if (!exit) {
+    return;
   }
-  if (!exitSealed() && live.some((p) => p.ko <= 0 && Math.hypot(p.x - maze.exit.x * t, p.y - maze.exit.y * t) < 5.5 * U)) {
+  if (exitSealed() && live.some((p) => Math.hypot(p.x - exit.x * t, p.y - exit.y * t) < 9 * U)) {
+    hint("Beat the boss first", exit.x * t, exit.y * t - 7 * U, 355);
+  }
+  if (!exitSealed() && live.some((p) => p.ko <= 0 && Math.hypot(p.x - exit.x * t, p.y - exit.y * t) < 5.5 * U)) {
     finishLevel();
   }
 }
 
 /** A word of help where it is needed, no more than one every couple of seconds. */
-function hint(text, x, y, hue) {
+function hint(text: string, x: number, y: number, hue: number) {
   if (hintWait <= 0) {
     hintWait = 2.5;
     floater(text, x, y, hue, 4.5);
   }
 }
 
-function openBarrier(barrier, hue) {
+function openBarrier(barrier: Barrier, hue: number) {
+  const map = maze;
+  if (!map) {
+    return;
+  }
   const t = TILE * U;
-  setBarrier(maze, barrier, true);
+  setBarrier(map, barrier, true);
   audio.sfx.squash();
   for (let i = 0; i < 40; i++) {
     spark((barrier.x0 + rand(0, barrier.w)) * t, (barrier.y0 + rand(0, barrier.h)) * t, hue + rand(-15, 15), 60, rand(0.4, 1.1), rand(0.8, 1.8));
@@ -2491,9 +2587,13 @@ function openBarrier(barrier, hue) {
 }
 
 /** What a burst does to the maze: any burst clears vines, and a full one breaks cracked walls. */
-function blastMaze(x, y, reach, power) {
+function blastMaze(x: number, y: number, reach: number, power: number) {
+  const map = maze;
+  if (!map) {
+    return;
+  }
   const t = TILE * U;
-  for (const patch of maze.patches) {
+  for (const patch of map.patches) {
     if (patch.kind === "vine" && !patch.gone && Math.hypot(patch.x * t - x, patch.y * t - y) < reach + t) {
       patch.gone = true;
       for (let i = 0; i < 20; i++) {
@@ -2501,7 +2601,7 @@ function blastMaze(x, y, reach, power) {
       }
     }
   }
-  for (const barrier of maze.barriers) {
+  for (const barrier of map.barriers) {
     if (power < CRACK_POWER && barrier.kind === "crack" && !barrier.open && Math.hypot(barrier.x * t - x, barrier.y * t - y) < reach + t) {
       hint("Needs a full charge!", barrier.x * t, barrier.y * t, 30);
     }
@@ -2509,7 +2609,7 @@ function blastMaze(x, y, reach, power) {
   if (power < CRACK_POWER) {
     return;
   }
-  for (const barrier of maze.barriers) {
+  for (const barrier of map.barriers) {
     if (barrier.kind === "crack" && !barrier.open && Math.hypot(barrier.x * t - x, barrier.y * t - y) < reach + t) {
       openBarrier(barrier, 30);
       audio.sfx.hit(4);
@@ -2518,17 +2618,21 @@ function blastMaze(x, y, reach, power) {
 }
 
 /** The hazard a player is standing on, if any. */
-function hazardUnder(p) {
-  const patch = patchAt(maze, p.x / (TILE * U), p.y / (TILE * U));
+function hazardUnder(p: Player) {
+  const map = maze;
+  if (!map) {
+    return null;
+  }
+  const patch = patchAt(map, p.x / (TILE * U), p.y / (TILE * U));
   return patch && !patch.gone ? patch : null;
 }
 
 /** Four seconds to a geyser's round: quiet, then bubbling, then up it goes. */
-function geyserBeat(patch) {
+function geyserBeat(patch: Patch) {
   return (clock + patch.phase) % 4;
 }
 
-function standOn(p, patch, dt) {
+function standOn(p: Player, patch: Patch, dt: number) {
   const t = TILE * U;
   if (patch.kind === "current") {
     p.x += patch.dx * 34 * U * dt;
@@ -2555,8 +2659,12 @@ function standOn(p, patch, dt) {
   }
 }
 
-function drawPatches(t) {
-  for (const patch of maze.patches) {
+function drawPatches(t: number) {
+  const map = maze;
+  if (!map) {
+    return;
+  }
+  for (const patch of map.patches) {
     const x = patch.x0 * t;
     const y = patch.y0 * t;
     const w = patch.w * t;
@@ -2657,9 +2765,13 @@ function drawPatches(t) {
   }
 }
 
-function drawFittings(t) {
+function drawFittings(t: number) {
+  const map = maze;
+  if (!map) {
+    return;
+  }
   // Doors, cracked walls and gates, over the wall they stand in.
-  for (const barrier of maze.barriers) {
+  for (const barrier of map.barriers) {
     if (barrier.open) {
       continue;
     }
@@ -2711,7 +2823,7 @@ function drawFittings(t) {
       g.stroke();
     }
   }
-  for (const plate of maze.plates) {
+  for (const plate of map.plates) {
     const x = plate.x * t;
     const y = plate.y * t;
     g.beginPath();
@@ -2721,7 +2833,7 @@ function drawFittings(t) {
     g.lineWidth = 0.5 * U;
     g.strokeStyle = "hsla(190, 80%, 80%, 0.9)";
     g.stroke();
-    if (plate.left > 0 && !plate.pressed) {
+    if (plate.left && plate.left > 0 && !plate.pressed) {
       // How long the gate will stay open.
       g.beginPath();
       g.arc(x, y, 5 * U, -Math.PI / 2, -Math.PI / 2 + (plate.left / plate.time) * Math.PI * 2);
@@ -2730,12 +2842,12 @@ function drawFittings(t) {
       g.stroke();
     }
   }
-  for (const key of maze.keys) {
+  for (const key of map.keys) {
     if (!key.taken) {
       drawKey(key.x * t, key.y * t + Math.sin(clock * 3) * 0.5 * U, 1.5 * U, KEY_HUES[key.colour]);
     }
   }
-  for (const treasure of maze.treasures) {
+  for (const treasure of map.treasures) {
     if (!treasure.taken) {
       starPath(treasure.x * t, treasure.y * t, 3.2 * U * (1 + 0.08 * Math.sin(clock * 5)), clock);
       g.fillStyle = `hsl(${GOLD_HUE}, 100%, 62%)`;
@@ -2747,7 +2859,7 @@ function drawFittings(t) {
   }
 }
 
-function drawKey(x, y, r, hue) {
+function drawKey(x: number, y: number, r: number, hue: number) {
   g.lineWidth = r * 0.5;
   g.lineCap = "round";
   g.strokeStyle = `hsl(${hue}, 100%, 65%)`;
@@ -2763,24 +2875,29 @@ function drawKey(x, y, r, hue) {
 
 /** A boss keeps the way out shut until it is beaten. */
 function exitSealed() {
-  return settings.danger !== "off" && (maze.dens.some((den) => BADDIES[den.kind].boss && !den.awake) || chasers.some((c) => BADDIES[c.kind].boss));
+  const map = maze;
+  if (!map) {
+    return false;
+  }
+  return settings.danger !== "off" && (map.dens.some((den) => BADDIES[den.kind].boss && !den.awake) || chasers.some((c) => BADDIES[c.kind].boss));
 }
 
 function drawMaze() {
-  if (!maze) {
+  const map = maze;
+  if (!map) {
     return;
   }
   const t = TILE * U;
   const hue = theme().hues[1];
   const x0 = Math.max(0, Math.floor(cam.x / t));
-  const x1 = Math.min(maze.tw - 1, Math.floor((cam.x + VW) / t));
+  const x1 = Math.min(map.tw - 1, Math.floor((cam.x + VW) / t));
   const y0 = Math.max(0, Math.floor(cam.y / t));
-  const y1 = Math.min(maze.th - 1, Math.floor((cam.y + VH) / t));
+  const y1 = Math.min(map.th - 1, Math.floor((cam.y + VH) / t));
   drawPatches(t);
   g.fillStyle = `hsla(${hue}, 45%, 20%, 0.92)`;
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
-      if (isSolid(maze, tx, ty)) {
+      if (isSolid(map, tx, ty)) {
         g.fillRect(tx * t - 0.5, ty * t - 0.5, t + 1, t + 1);
       }
     }
@@ -2789,13 +2906,13 @@ function drawMaze() {
   g.beginPath();
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
-      if (!isSolid(maze, tx, ty)) {
+      if (!isSolid(map, tx, ty)) {
         continue;
       }
-      if (!isSolid(maze, tx - 1, ty)) { g.moveTo(tx * t, ty * t); g.lineTo(tx * t, ty * t + t); }
-      if (!isSolid(maze, tx + 1, ty)) { g.moveTo(tx * t + t, ty * t); g.lineTo(tx * t + t, ty * t + t); }
-      if (!isSolid(maze, tx, ty - 1)) { g.moveTo(tx * t, ty * t); g.lineTo(tx * t + t, ty * t); }
-      if (!isSolid(maze, tx, ty + 1)) { g.moveTo(tx * t, ty * t + t); g.lineTo(tx * t + t, ty * t + t); }
+      if (!isSolid(map, tx - 1, ty)) { g.moveTo(tx * t, ty * t); g.lineTo(tx * t, ty * t + t); }
+      if (!isSolid(map, tx + 1, ty)) { g.moveTo(tx * t + t, ty * t); g.lineTo(tx * t + t, ty * t + t); }
+      if (!isSolid(map, tx, ty - 1)) { g.moveTo(tx * t, ty * t); g.lineTo(tx * t + t, ty * t); }
+      if (!isSolid(map, tx, ty + 1)) { g.moveTo(tx * t, ty * t + t); g.lineTo(tx * t + t, ty * t + t); }
     }
   }
   g.lineWidth = 0.5 * U;
@@ -2807,7 +2924,7 @@ function drawMaze() {
   g.textAlign = "center";
   g.textBaseline = "middle";
   // The shop's wares, each with its price.
-  for (const entry of maze.shop) {
+  for (const entry of map.shop) {
     const x = entry.x * t;
     const y = entry.y * t;
     // A tick for what whoever is standing there, or else whoever is in front, already has.
@@ -2820,7 +2937,7 @@ function drawMaze() {
     g.lineWidth = 0.5 * U;
     g.strokeStyle = `hsla(${GOLD_HUE}, 100%, 65%, 0.9)`;
     g.stroke();
-    if (entry.hold > 0) {
+    if (entry.hold && entry.hold > 0) {
       g.beginPath();
       g.arc(x, y, 6 * U, -Math.PI / 2, -Math.PI / 2 + Math.min(1, entry.hold / 1.2) * Math.PI * 2);
       g.lineWidth = 0.7 * U;
@@ -2834,13 +2951,13 @@ function drawMaze() {
     g.fillStyle = `hsl(${GOLD_HUE}, 100%, 65%)`;
     g.fillText(owned ? "✓" : String(entry.cost), x, y);
   }
-  if (maze.shop.length) {
+  if (map.shop.length) {
     g.font = `800 ${4 * U}px system-ui, sans-serif`;
     g.fillStyle = `hsla(${GOLD_HUE}, 100%, 65%, 0.6)`;
-    g.fillText(scoring() ? "SHOP" : "SHOP (points are off)", (maze.shop[0].x + maze.shop[1].x) * 0.5 * t, 8 * t);
+    g.fillText(scoring() ? "SHOP" : "SHOP (points are off)", (map.shop[0].x + map.shop[1].x) * 0.5 * t, 8 * t);
   }
   const open = unlocked();
-  for (const door of maze.doors) {
+  for (const door of map.doors) {
     const x = door.x * t;
     const y = door.y * t;
     const locked = door.level > open;
@@ -2852,7 +2969,7 @@ function drawMaze() {
     g.lineWidth = 0.5 * U;
     g.strokeStyle = locked ? "rgba(255, 255, 255, 0.2)" : color(doorHue, 0.9);
     g.stroke();
-    if (door.hold > 0) {
+    if (door.hold && door.hold > 0) {
       g.beginPath();
       g.arc(x, y, 6 * U, -Math.PI / 2, -Math.PI / 2 + Math.min(1, door.hold) * Math.PI * 2);
       g.lineWidth = 0.7 * U;
@@ -2871,7 +2988,7 @@ function drawMaze() {
     const detail = dungeon.detail[door.level];
     if (detail) {
       const parts = [
-        { text: `◆ ${detail.gems}/${detail.total}`, done: detail.gems >= detail.total },
+        { text: `◆ ${detail.gems}/${detail.total ?? "?"}`, done: detail.gems >= (detail.total ?? Infinity) },
         ...(detail.hidden ? [{ text: `★ ${detail.secrets}/${detail.hidden}`, done: detail.secrets >= detail.hidden }] : []),
         { text: detail.clean ? "♥" : "♡", done: detail.clean },
       ];
@@ -2889,13 +3006,14 @@ function drawMaze() {
       g.stroke();
     }
   }
-  if (!dungeon.level) {
+  const exit = map.exit;
+  if (!dungeon.level || !exit) {
     return;
   }
 
   // The way home, the way out, and the gems.
-  const sx = maze.start.x * t;
-  const sy = maze.start.y * t;
+  const sx = map.start.x * t;
+  const sy = map.start.y * t;
   g.beginPath();
   g.arc(sx, sy, 4.5 * U, 0, Math.PI * 2);
   g.lineWidth = 0.4 * U;
@@ -2911,8 +3029,8 @@ function drawMaze() {
     g.strokeStyle = "rgba(255, 255, 255, 0.9)";
     g.stroke();
   }
-  const ex = maze.exit.x * t;
-  const ey = maze.exit.y * t;
+  const ex = exit.x * t;
+  const ey = exit.y * t;
   const sealed = exitSealed();
   for (let ring = 0; ring < 3; ring++) {
     g.beginPath();
@@ -2921,7 +3039,7 @@ function drawMaze() {
     g.strokeStyle = sealed ? "rgba(255, 255, 255, 0.25)" : `hsla(${GOLD_HUE + ring * 40}, 100%, 68%, 0.95)`;
     g.stroke();
   }
-  for (const gem of maze.gems) {
+  for (const gem of map.gems) {
     if (gem.taken) {
       continue;
     }
@@ -2942,7 +3060,7 @@ function drawMaze() {
   }
 }
 
-function drawBubble(p) {
+function drawBubble(p: Player) {
   const r = (p.r + 2.4) * U * (1 + 0.04 * Math.sin(clock * 6 + p.hue));
   g.beginPath();
   g.arc(p.x, p.y, r, 0, Math.PI * 2);
@@ -2958,7 +3076,7 @@ function drawBubble(p) {
 }
 
 /** An arrow at the edge of the screen toward something in the world that is off it. */
-function drawPointer(wx, wy, hue) {
+function drawPointer(wx: number, wy: number, hue: number) {
   const x = wx - cam.x;
   const y = wy - cam.y;
   const edge = 5 * U;
@@ -2984,7 +3102,8 @@ function drawPointer(wx, wy, hue) {
 
 /** The dungeon's top line, and the stars a finished level earned. */
 function drawDungeonHud() {
-  if (!maze) {
+  const map = maze;
+  if (!map) {
     return;
   }
   g.textAlign = "center";
@@ -2993,8 +3112,8 @@ function drawDungeonHud() {
   g.fillStyle = "rgba(255, 255, 255, 0.85)";
   if (dungeon.level) {
     const hurt = dungeon.kos ? `   knocked out ${dungeon.kos}` : "";
-    const hidden = maze.treasures.length ? `   ★ ${dungeon.secrets}/${maze.treasures.length}` : "";
-    const label = `Level ${dungeon.level}   ◆ ${dungeon.gems}/${maze.gems.length}${hidden}${hurt}`;
+    const hidden = map.treasures.length ? `   ★ ${dungeon.secrets}/${map.treasures.length}` : "";
+    const label = `Level ${dungeon.level}   ◆ ${dungeon.gems}/${map.gems.length}${hidden}${hurt}`;
     g.fillText(label, VW / 2, 4.5 * U);
     // The keys found so far.
     [...dungeon.keys].forEach((colour, n) => {
@@ -3015,14 +3134,14 @@ function drawDungeonHud() {
     }
     // Arrows at the edge of the screen: to the last few gems, then to the way out.
     const t = TILE * U;
-    const left = maze.gems.filter((gem) => !gem.taken);
+    const left = map.gems.filter((gem) => !gem.taken);
     if (left.length <= 3) {
       for (const gem of left) {
         drawPointer(gem.x * t, gem.y * t, 190);
       }
     }
-    if (!left.length) {
-      drawPointer(maze.exit.x * t, maze.exit.y * t, GOLD_HUE);
+    if (!left.length && map.exit) {
+      drawPointer(map.exit.x * t, map.exit.y * t, GOLD_HUE);
     }
   }
   const result = dungeon.result;
@@ -3059,7 +3178,7 @@ function drawDungeonHud() {
 
 // ---------------------------------------------------------------- players
 
-function addPlayer(id, kind, x, y) {
+function addPlayer(id: string, kind: PlayerKind, x: number, y: number) {
   const sx = x;
   const sy = y;
   if (kind === "touch") {
@@ -3151,7 +3270,7 @@ function addPlayer(id, kind, x, y) {
   return player;
 }
 
-function wake(player) {
+function wake(player: Player) {
   player.idle = 0;
   if (player.asleep) {
     player.asleep = false;
@@ -3164,7 +3283,7 @@ function wake(player) {
  * fizzle, and then nothing charges until the player lets go: holding on
  * forever earns silence, not a drone.
  */
-function grow(p, id, amount, dt) {
+function grow(p: Player, id: string, amount: number, dt: number) {
   if (p.spent || (p.kind === "touch" ? touchTired : p.tired) > 0) {
     // Still resting: the ring round the player flashes to say so.
     p.tiredFlash = amount > 0 ? 0.2 : p.tiredFlash;
@@ -3194,19 +3313,19 @@ function grow(p, id, amount, dt) {
 
 /** The player let go: the next hold can charge again. */
 /** A charge let go too soon: a puff, and nothing more. */
-function fizzle(p) {
+function fizzle(p: Player) {
   audio.sfx.fizzle();
   for (let i = 0; i < 10; i++) {
     spark(p.x, p.y, p.hue, 12, rand(0.3, 0.6), rand(0.4, 0.8));
   }
 }
 
-function letGo(p) {
+function letGo(p: Player) {
   p.spent = false;
   p.fullFor = 0;
 }
 
-function faceBurst(player, index) {
+function faceBurst(player: Player, index: number) {
   const button = BUTTONS[index];
   burst(player.x, player.y, button.hue, 1, player);
   audio.sfx.burst(index);
@@ -3219,7 +3338,7 @@ function faceBurst(player, index) {
   }
 }
 
-function pollGamepads(dt) {
+function pollGamepads(dt: number) {
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
   const seen = new Set();
   for (const pad of pads) {
@@ -3229,7 +3348,7 @@ function pollGamepads(dt) {
     const id = `pad${pad.index}`;
     seen.add(id);
     const down = pad.buttons.map((button) => button.pressed);
-    const axis = (i) => (Math.abs(pad.axes[i] || 0) > 0.2 ? pad.axes[i] : 0);
+    const axis = (i: number) => (Math.abs(pad.axes[i] || 0) > 0.2 ? pad.axes[i] : 0);
     let stickX = axis(0) + axis(2);
     let stickY = axis(1) + axis(3);
     const any = down.some(Boolean) || Math.hypot(stickX, stickY) > 0.5;
@@ -3246,7 +3365,7 @@ function pollGamepads(dt) {
       continue;
     }
     player.pad = pad;
-    const pressed = (i) => down[i] && !player.prev[i];
+    const pressed = (i: number) => down[i] && !player.prev[i];
     if (any) {
       wake(player);
     }
@@ -3377,9 +3496,9 @@ function pollGamepads(dt) {
   }
 }
 
-const keysDown = new Set();
+const keysDown = new Set<string>();
 
-function pollKeyboard(dt) {
+function pollKeyboard(dt: number) {
   const player = players.get("keys");
   if (!player) {
     audio.sfx.chargeEnd("keys");
@@ -3421,7 +3540,7 @@ function pollKeyboard(dt) {
   }
 }
 
-function updatePlayers(dt) {
+function updatePlayers(dt: number) {
   const top = 62 * U;
   for (const [id, p] of players) {
     if (p.kind === "touch") {
@@ -3546,7 +3665,7 @@ function updatePlayers(dt) {
         // A dash strikes another player as a baddie would. Two dashes clash.
         if ((settings.pvp === "on" || settings.play === "versus") && (a.strike > 0 || b.strike > 0)) {
           if (a.strike > 0 && b.strike > 0) {
-            for (const [p, side] of [[a, -1], [b, 1]]) {
+            for (const [p, side] of [[a, -1], [b, 1]] as const) {
               p.dash = 0;
               p.strike = 0;
               p.vx = (side * dx / distance) * 70 * U;
@@ -3580,14 +3699,14 @@ function updatePlayers(dt) {
  * target and waits beside it, so that a button press is what pops it. With no
  * targets about, it wanders.
  */
-function roam(p, dt) {
+function roam(p: Player, dt: number) {
   if (maze && (!lead || lead === p)) {
     // Nobody to follow: among walls, it waits where it is.
     return [0, 0];
   }
   if (maze) {
     // In a dungeon it tags along behind whoever is in front.
-    const way = via(p, lead);
+    const way = via(p, lead || p);
     const dx = way.x - p.x;
     const dy = way.y - p.y;
     const distance = Math.hypot(dx, dy) || 1;
@@ -3629,7 +3748,7 @@ function roam(p, dt) {
 }
 
 /** Two fingers held in the top corners open the grown-up panel. */
-function updateCornerHold(dt) {
+function updateCornerHold(dt: number) {
   let left = false;
   let right = false;
   for (const p of players.values()) {
@@ -3662,7 +3781,7 @@ function seedAmbient() {
   }
 }
 
-function drawAmbient(dt) {
+function drawAmbient(dt: number) {
   const kind = theme().ambient;
   for (const a of ambient) {
     let alpha = 0.5;
@@ -3716,7 +3835,7 @@ function outline() {
   }
 }
 
-function drawTarget(t) {
+function drawTarget(t: Target) {
   const grow = Math.min(1, t.age / 0.4);
   const r = t.r * U * grow * (1 + 0.06 * Math.sin(clock * 3 + t.phase));
   const kind = theme().target;
@@ -3876,7 +3995,7 @@ function drawParticles() {
   g.globalCompositeOperation = "source-over";
 }
 
-function drawPlayer(p) {
+function drawPlayer(p: Player) {
   if (p.kind === "touch") {
     g.beginPath();
     g.arc(p.x, p.y, p.r * U, 0, Math.PI * 2);
@@ -4000,7 +4119,7 @@ function drawPlayer(p) {
   }
 }
 
-function spikes(x, y, outer, inner, points, turn) {
+function spikes(x: number, y: number, outer: number, inner: number, points: number, turn: number) {
   g.beginPath();
   for (let i = 0; i < points * 2; i++) {
     const reach = i % 2 ? inner : outer;
@@ -4205,7 +4324,7 @@ function drawBaddies() {
 }
 
 /** A weapon's sign, drawn in white: a fan, a bounce, or an arrow. */
-function weaponIcon(kind, x, y, size) {
+function weaponIcon(kind: OrbKind, x: number, y: number, size: number) {
   g.lineWidth = size * 0.2;
   g.lineCap = "round";
   g.lineJoin = "round";
@@ -4278,7 +4397,7 @@ function drawWeapons() {
   }
 }
 
-function starPath(x, y, r, turn) {
+function starPath(x: number, y: number, r: number, turn: number) {
   g.beginPath();
   for (let i = 0; i < 10; i++) {
     const reach = i % 2 ? r * 0.45 : r;
@@ -4321,7 +4440,7 @@ function drawBuddies() {
 }
 
 /** What an avatar has earned: pips toward the next buddy, and gold stars. */
-function drawEarned(p) {
+function drawEarned(p: Player) {
   const r = p.r * U;
   if (settings.play !== "poke") {
     for (let i = 0; i < FEED; i++) {
@@ -4336,7 +4455,7 @@ function drawEarned(p) {
   if (p.weapon) {
     const w = WEAPONS[p.weapon];
     // One sign for each one held; a stacked kind shows a sign per level.
-    const held = Object.keys(p.mods).flatMap((kind) => Array(p.mods[kind]).fill(kind));
+    const held = kindsOf(p.mods).flatMap((kind) => Array<OrbKind>(p.mods[kind] ?? 0).fill(kind));
     held.forEach((kind, i) => {
       const x = p.x + (i - (held.length - 1) / 2) * 3.4 * U;
       g.beginPath();
@@ -4437,7 +4556,7 @@ function drawFloaters() {
   }
 }
 
-function updateVersus(dt) {
+function updateVersus(dt: number) {
   if (settings.play !== "versus") {
     return;
   }
@@ -4556,13 +4675,14 @@ function drawQuest() {
   g.fillStyle = "rgba(255, 255, 255, 0.85)";
   const bosses = chasers.filter((c) => BADDIES[c.kind].boss);
   const next = quest.wave + 1;
-  const nextBoss = next % 5 === 0 ? BOSS_NAMES[BOSSES[(next / 5 - 1) % BOSSES.length]].replace("!", "") : null;
+  const bossName = (kind: BaddieKind) => (BOSS_NAMES[kind] || "Boss").replace("!", "");
+  const nextBoss = next % 5 === 0 ? bossName(BOSSES[(next / 5 - 1) % BOSSES.length] || "boss") : null;
   let label = "Get ready";
-  let notes = [];
+  const notes: string[] = [];
   if (quest.over > 0) {
     label = `You reached wave ${quest.wave}`;
   } else if (quest.fighting) {
-    label = bosses.length ? `Wave ${quest.wave}: ${BOSS_NAMES[bosses[0].kind].replace("!", "")}` : `Wave ${quest.wave}`;
+    label = bosses.length ? `Wave ${quest.wave}: ${bossName(bosses[0].kind)}` : `Wave ${quest.wave}`;
     notes.push(`${quest.queue.length + chasers.length} left`);
   } else if (quest.wave) {
     label = `Wave ${quest.wave} clear!`;
@@ -4583,7 +4703,7 @@ function drawQuest() {
     }
     // One dot for every baddie in the wave: beaten ones grey, those in play
     // filled in, and those still to come as rings.
-    const dots = [
+    const dots: ({ kind: BaddieKind; here: boolean } | null)[] = [
       ...Array(Math.min(quest.gone, 30)).fill(null),
       ...chasers.filter((c) => !BADDIES[c.kind].boss).map((c) => ({ kind: c.kind, here: true })),
       ...quest.queue.filter((kind) => !BADDIES[kind].boss).map((kind) => ({ kind, here: false })),
@@ -4620,7 +4740,7 @@ function drawQuest() {
 }
 
 /** How much of a boss is left, from 1 down to 0. */
-function bossHealth(c) {
+function bossHealth(c: Baddie) {
   if (c.down > 0) {
     return 0;
   }
@@ -4628,7 +4748,7 @@ function bossHealth(c) {
 }
 
 /** A bar for each boss in play, side by side, centred at this height. */
-function drawBossBars(bosses, y) {
+function drawBossBars(bosses: Baddie[], y: number) {
   const width = Math.min(40, 70 / bosses.length) * U;
   const gap = 3 * U;
   bosses.forEach((c, n) => {
@@ -4696,7 +4816,7 @@ function drawHints() {
 
 let last = 0;
 
-function frame(now) {
+function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000 || 0);
   last = now;
   clock += dt;
@@ -4757,7 +4877,7 @@ function frame(now) {
     }
   }
 
-  g.fillStyle = background;
+  g.fillStyle = background || "#000";
   g.fillRect(0, 0, VW, VH);
   drawAmbient(dt);
   g.save();
@@ -4793,7 +4913,7 @@ function frame(now) {
 
 // ---------------------------------------------------------------- events
 
-let wakeLock = null;
+let wakeLock: WakeLockSentinel | null = null;
 
 async function keepAwake() {
   try {
@@ -4838,7 +4958,7 @@ canvas.addEventListener("pointermove", (event) => {
   }
 });
 
-for (const type of ["pointerup", "pointercancel", "pointerleave"]) {
+for (const type of ["pointerup", "pointercancel", "pointerleave"] as const) {
   canvas.addEventListener(type, (event) => {
     const id = `ptr${event.pointerId}`;
     const player = players.get(id);

@@ -1,9 +1,23 @@
 // The grown-up settings panel. It opens over the running game and can be
 // driven by touch, mouse, keyboard, or the gamepad that opened it.
 
-import { SCHEMA, VERSION, settings, set } from "./settings.js";
+import { SCHEMA, VERSION, settings, set } from "./settings.ts";
+import type { SchemaItem } from "./settings.ts";
 
-const ACTIONS = [
+interface Action {
+  label: string;
+  run(): void;
+}
+
+/** A row of the panel: a setting with its option buttons, or an action. */
+interface Row {
+  row: HTMLElement;
+  item?: SchemaItem;
+  action?: Action;
+  buttons: HTMLButtonElement[];
+}
+
+const ACTIONS: Action[] = [
   {
     label: "Movie mode (dim and quiet)",
     run() {
@@ -22,8 +36,8 @@ const ACTIONS = [
   },
 ];
 
-const root = document.getElementById("admin");
-const rows = [];
+const root = document.getElementById("admin") as HTMLElement;
+const rows: Row[] = [];
 
 function build() {
   const title = document.createElement("h1");
@@ -82,9 +96,10 @@ function build() {
 function render() {
   rows.forEach((entry, index) => {
     entry.row.classList.toggle("sel", index === admin.row);
-    if (entry.item) {
+    const { item } = entry;
+    if (item) {
       entry.buttons.forEach((button, i) => {
-        button.classList.toggle("on", entry.item.options[i] === settings[entry.item.key]);
+        button.classList.toggle("on", item.options[i] === settings[item.key]);
       });
     }
   });
@@ -93,10 +108,10 @@ function render() {
 export const admin = {
   open: false,
   /** The player id whose gamepad drives the panel, if a gamepad opened it. */
-  owner: null,
+  owner: null as string | null,
   row: 0,
 
-  toggle(owner = null) {
+  toggle(owner: string | null = null) {
     if (this.open) {
       this.close();
     } else {
@@ -115,21 +130,21 @@ export const admin = {
   },
 
   /** Moves the highlighted row up (-1) or down (1). */
-  move(step) {
+  move(step: number) {
     this.row = (this.row + step + rows.length) % rows.length;
     render();
-    rows[this.row].row.scrollIntoView?.({ block: "nearest" });
+    rows[this.row]!.row.scrollIntoView?.({ block: "nearest" });
   },
 
   /** Steps the highlighted setting left (-1) or right (1), or runs the action. */
-  change(step) {
-    const entry = rows[this.row];
+  change(step: number) {
+    const entry = rows[this.row]!;
     if (entry.action) {
       entry.action.run();
-    } else {
+    } else if (entry.item) {
       const { key, options } = entry.item;
       const next = (options.indexOf(settings[key]) + step + options.length) % options.length;
-      set(key, options[next]);
+      set(key, options[next]!);
     }
     render();
   },
