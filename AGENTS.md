@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/_revision/AGENTS.md, version 53ec5778. -->
+<!-- From https://revision.studio/_revision/AGENTS.md, version 7c0845b5. -->
 ## Live preview
 
 This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
@@ -38,8 +38,8 @@ This project has no build step and no bundler: don't add Vite, webpack, a `dist/
 - Write what the project needs as its own modules, in plain CSS and plain DOM code, instead of reaching for a library.
   Styles are `<link>` tags in the page, not imports in a module.
 - A file that can't be parsed throws its error in the page's console.
-- What every page's head shares goes in `_head.html` at the root: the import map, stylesheet links, the icon. Revision puts it first in the
-  head of each HTML page it serves. Pages are in different directories, so give its addresses from the root, such as `/src/site.css`.
+- What every page's head shares goes in `_head.html` at the root: the import map, the icon, and stylesheets every page uses. Revision puts it first in the
+  head of each HTML page it serves. What only one page needs stays in that page. Pages are in different directories, so give its addresses from the root, such as `/src/site.css`.
 - Write prose as Markdown: `guide.md` is served as a page at `guide.html`, and a directory with no `index.html` shows its `index.md` or `README.md`.
   Link to other Markdown files by their real names. To style those pages, put a `_layout.html` at the root with `{{title}}` and `{{content}}` in it.
 
@@ -58,7 +58,18 @@ this session's, and each commit's are separate worlds. The server side is writte
 - Or by hand: `curl -d '{"name":"Ada","score":3}' <url>/_revision/sql/add-score`. A GET, with parameters in the address, may only read:
   `<url>/_revision/sql/top?limit=10`. What's wrong with a call comes back as `{"error": "..."}`.
 - Anyone who can open the page can call every action with any parameters, so an action is the only guard there is:
-  check in its SQL whatever must hold. There are no signed-in users yet.
+  check in its SQL whatever must hold, with who's calling, which the server says and a page can't fake.
+- `$_visitor` is always there: an id for this browser at this address, with no sign-in. Use it for "my rows":
+  `INSERT INTO saves (owner, data) VALUES ($_visitor, $data)`, `... WHERE owner = $_visitor`.
+- `$_user` is who's signed in, or null: an id that's theirs in this project only. `$_name` and `$_picture` are what to show for them.
+  There's never an email address. `$_owner` is 1 for the project's owner. A page may not send a parameter that starts with `_`.
+- An action says who may call it in a comment on a line of its own: `-- @signed-in`, or `-- @owner`. Anyone else is refused before it runs.
+- Signing in is the server's: `import { user, signIn, signOut } from "/_revision/sql.js"`. `await user()` is `{ id, name, picture }` or null.
+  `signIn()` sends the browser away to sign in and back to the same page. A call that needs it throws an error whose `signIn` is true.
+  Anyone with a GitHub or Google account can sign in. Each address has its own sign-in, as it has its own data.
+- On the session only, a call can say who to be, to try the app as several people: `curl -H 'x-revision-as: alice' ...` makes
+  `$_user` and `$_visitor` `test:alice`. With curl otherwise, keep cookies (`-c jar -b jar`) to stay the same visitor.
+- A call that changes something must come from the app's own page: another site's, or another project's, is refused.
 - An action has 5 seconds, answers with at most 10,000 rows, and a database holds at most 256 MB.
 - Test against the session, whose data is yours to lose. A new branch or commit starts with an empty database.
 
