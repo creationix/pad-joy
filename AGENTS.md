@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/_revision/AGENTS.md, version b70633c1. -->
+<!-- From https://revision.studio/_revision/AGENTS.md, version db9145aa. -->
 ## Live preview
 
 This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
@@ -63,21 +63,36 @@ an app open at once, work with no network, install to a home screen, and never t
    const updates = window.appUpdate;
    navigator.serviceWorker?.register("/_revision/sw.js", { scope: "/" }).catch(() => {});
 
-   /** Whether someone is in the middle of something a reload would lose. The app says. */
+   /** Whether someone is in the middle of something a reload would interrupt. The app says. */
    let busy = () => false;
    export function setBusy(check: () => boolean) { busy = check; }
 
+   /** What to do just before a reload, such as putting the state of play where the new page finds it. */
+   const before: Array<() => void> = [];
+   export function beforeReload(task: () => void) { before.push(task); }
+
+   /** Reloads to the new version now, if there is one. For a "new version" control. */
+   export function updateNow() {
+     if (!updates?.waiting) return;
+     for (const task of before) { try { task(); } catch {} }
+     void updates.reload();
+   }
+
    /** Reloads to the new version if there is one, and nobody's in the middle of anything. */
    export function updateWhenIdle() {
-     if (updates?.waiting && !busy()) void updates.reload();
+     if (!busy()) updateNow();
    }
    updates?.addEventListener("updatefound", updateWhenIdle);
    ```
 
 4. The app calls `setBusy` once, with what "in the middle of something" means for it: a level being played, a form half filled in.
-   It calls `updateWhenIdle()` at each natural pause, such as the end of a level or a return to a menu, and shows a small
-   "new version" control, which calls `appUpdate.reload()`, whenever `appUpdate.waiting` is set.
-5. Keep what must survive a reload where a reload can't lose it: `localStorage`, or the server's data. Then reloading at a pause is free.
+   It calls `updateWhenIdle()` at each natural pause, such as the end of a level or a return to a menu. A game can simply call it
+   every frame: it costs nothing, and no pause is forgotten. It shows a small "new version" control, which calls `updateNow()`,
+   whenever `appUpdate.waiting` is set.
+5. Keep what must survive a reload where a reload can't lose it: `localStorage`, or the server's data. What's only in memory,
+   such as a round in progress, is handed across: in `beforeReload`, write it to `sessionStorage` with a format number and the time,
+   and when the page starts, take it back if it's recent and of a format this version reads, and drop it otherwise.
+   Then "update now" is safe at any moment, and waiting for a pause is a nicety.
 
 How it then behaves: with nobody busy, a save or a push shows within a second or two, so working on the session feels instant.
 With someone busy, nothing interrupts them, and the new version arrives at the next pause, with only the changed files downloaded.
