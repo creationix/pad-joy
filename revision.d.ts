@@ -1,3 +1,4 @@
+// From /_revision/sql.d.ts, version 20b59e3f.
 // The types of what revision gives a page. Keep this file in the project, and
 // point TypeScript at it in tsconfig.json:
 //   "paths": { "/_revision/sql.js": ["./revision.d.ts"] }

@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/_revision/AGENTS.md, version d9749a33. -->
+<!-- From https://revision.studio/_revision/AGENTS.md, version 154d277a. -->
 ## Live preview
 
 This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
@@ -55,6 +55,8 @@ with `appUpdate`, which revision gives every page. It's made like a browser's ow
   Reloading is what it does by default: `event.preventDefault()` keeps the page as it is.
 - Or say in the page that it never reloads by itself, which holds from the first moment: `<meta name="app-update" content="manual">`.
   The event still comes.
+- `appUpdate` is there before any module of the page runs. `appUpdate.reload()` and `appUpdate.update()` return promises:
+  `update()` resolves to `waiting`.
 - `appUpdate.reload()` gets the new version and reloads to it. Call it when it suits the app, such as between levels, or from a
   "new version" button.
 - `appUpdate.waiting` is the newer version there is, or null, for code that started listening late. `appUpdate.current` is the page's own.
@@ -76,7 +78,10 @@ version addresses by hand with `?v=` numbers or cache names.
 - It serves the files of the repository. A page made from Markdown, or a directory with no `index.html`, needs the network.
   Calls to actions always do.
 - The new version is downloaded when the page reloads, or asks to: with a reload the page keeps for later, `appUpdate.reload()` fetches it first.
-- The web app manifest and its icons are the project's own files, as ever.
+- It keeps revision's own scripts for pages too, `/_revision/sql.js` among them, so a page that imports them loads with no network.
+  The calls themselves fail then, and the page should carry on without them.
+- The web app manifest and its icons are the project's own files, as ever. To install, browsers want `name`, `start_url`, `display`,
+  and PNG icons of 192 and 512 pixels in the manifest; iOS wants `<link rel="apple-touch-icon">` with a PNG, and ignores SVG.
 
 ## Data on the server
 
@@ -94,8 +99,9 @@ this session's, and each commit's are separate worlds. The server side is writte
   `<url>/_revision/sql/top?limit=10`. The answer itself is `{"rows": [...], "changes": 1, "lastInsertRowid": 7}`, which `sql()` takes the rows from.
   What's wrong with a call comes back as `{"error": "..."}`.
 - Every parameter an action names must be sent: a missing one is an error, not null. Send `null` for one that's left out on purpose.
-- For TypeScript, keep the types in the project: `curl -fsS <server>/_revision/sql.d.ts > revision.d.ts`, and in the tsconfig,
+- For TypeScript, keep the types in the project: `curl -fsS https://revision.studio/_revision/sql.d.ts > revision.d.ts`, and in the tsconfig,
   `"paths": { "/_revision/sql.js": ["./revision.d.ts"] }`. They cover `appUpdate` too.
+  The agent says when that copy is out of date.
 - The SQL is in the repository, and so is served like any file: anyone can read every action and migration. Put no secret in one.
 - A new migration runs on the first call after it's pushed, before that call's action, and data is kept. While the session's agent
   reconnects, calls answer `{"error": ...}` with status 503 for a moment: a page should carry on without them.
@@ -109,6 +115,7 @@ this session's, and each commit's are separate worlds. The server side is writte
 - It says what else must hold the same way, with what to tell the caller when it doesn't:
   `-- @require length($name) BETWEEN 1 AND 20 : A name is 1 to 20 letters.` The expression is SQL, and may read tables and parameters.
   A call that's refused answers `{"error": "A name is 1 to 20 letters.", "refused": true}`, and `sql()` throws that with `refused` true.
+  A line that starts `-- @` and isn't one of these three stops the action with an error, so a misspelt guard is never silently no guard.
 - `$_provider` is what they signed in with, such as `github`, as is `provider` of `await user()`.
 - Signing in is the server's: `import { user, signIn, signOut } from "/_revision/sql.js"`. `await user()` is `{ id, name, picture }` or null.
   `signIn()` sends the browser away to sign in and back to the same page. A call that needs it throws an error whose `signIn` is true.
@@ -138,7 +145,7 @@ Revision tells every page which version it is, so anyone can see at a glance wha
 - `src/update.ts` holds a new version back until nobody is playing, everyone is asleep, or a quest has just ended
   (`goodTimeToUpdate` in `src/main.ts`), and registers revision's service worker so the game installs and plays offline.
   The settings panel has a button to update at once.
-- `revision.d.ts` is a copy of `<the project's address>/_revision/sql.d.ts`; fetch it again when revision's module changes.
+- `revision.d.ts` is a copy of `https://revision.studio/_revision/sql.d.ts`; fetch it again when the agent says it is out of date.
 - The source is TypeScript in `src/`, checked strictly. A `pre-push` hook in `.githooks` runs `tsc --noEmit`;
   turn it on in a new checkout with `git config core.hooksPath .githooks`. It uses `tsc` if that is installed,
   and otherwise fetches it with `npx`, so nothing from npm is kept in the project.
