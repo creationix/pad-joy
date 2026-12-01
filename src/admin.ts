@@ -3,9 +3,11 @@
 
 import { SCHEMA, VERSION, settings, set } from "./settings.ts";
 import type { SchemaItem } from "./settings.ts";
+import { rename, teamName } from "./board.ts";
 
 interface Action {
-  label: string;
+  /** What its button says. One that changes is asked for each time the panel is drawn. */
+  label: string | (() => string);
   run(): void;
 }
 
@@ -26,6 +28,12 @@ const ACTIONS: Action[] = [
       set("voice", "off");
       set("sfx", "soft");
       set("rumble", "soft");
+    },
+  },
+  {
+    label: () => `Leaderboard team: ${teamName()} (press for a new name)`,
+    run() {
+      rename();
     },
   },
   {
@@ -78,7 +86,7 @@ function build() {
     const opts = document.createElement("div");
     opts.className = "opts";
     const button = document.createElement("button");
-    button.textContent = action.label;
+    button.textContent = typeof action.label === "string" ? action.label : action.label();
     button.addEventListener("click", () => {
       action.run();
       render();
@@ -96,7 +104,10 @@ function build() {
 function render() {
   rows.forEach((entry, index) => {
     entry.row.classList.toggle("sel", index === admin.row);
-    const { item } = entry;
+    const { item, action } = entry;
+    if (action && typeof action.label !== "string") {
+      entry.buttons[0].textContent = action.label();
+    }
     if (item) {
       entry.buttons.forEach((button, i) => {
         button.classList.toggle("on", item.options[i] === settings[item.key]);

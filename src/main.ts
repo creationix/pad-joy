@@ -4,6 +4,8 @@
 import { VERSION, settings, onChange } from "./settings.ts";
 import * as audio from "./audio.ts";
 import { admin } from "./admin.ts";
+import * as board from "./board.ts";
+import type { BoardKind } from "./board.ts";
 import type { Difficulty, Play, SettingKey, Theme } from "./settings.ts";
 import type { BaddieKind, Barrier, MazeMap, OrbKind, Patch, Point } from "./dungeon.ts";
 import type { Baddie, Bank, Bolt, Buddy, Drifter, Floater, LedgerEntry, LevelDetail, LevelResult, Mote, Mover, Particle, Pickup, Player, PlayerKind, Rocket, Shot, Stray, Target, TargetKind, Mods } from "./types.ts";
@@ -1170,9 +1172,15 @@ function waveList(n: number) {
   return list;
 }
 
+/** Tells the leaderboard the best this device has done. */
+function reportScores() {
+  board.report(quest.best, Object.values(dungeon.stars).reduce((sum, stars) => sum + stars, 0));
+}
+
 function saveBest() {
   if (quest.wave > quest.best) {
     quest.best = quest.wave;
+    reportScores();
     try {
       localStorage.setItem(QUEST_STORE, String(quest.best));
     } catch {
@@ -2336,6 +2344,7 @@ function saveStars(level: number, stars: number, result: LevelResult) {
   } catch {
     // Not saved; the stars still count for this visit.
   }
+  reportScores();
 }
 
 /** Someone reached the way out: a star for that, one for every gem, one if nobody was knocked out. */
@@ -3121,6 +3130,7 @@ function drawDungeonHud() {
     });
   } else {
     g.fillText("Stand on a door to go in", VW / 2, 4.5 * U);
+    drawBoard("dungeon");
   }
   if (dungeon.level && dungeon.done <= 0) {
     // A boss in the way, and how much of it is left.
@@ -4665,9 +4675,47 @@ function drawBank() {
 }
 
 /** The quest's wave, its hearts, and the best wave this device has seen. */
+/**
+ * The best teams, half way down the right of the screen, clear of the map room's doors: at the start and end of a
+ * quest, and in the dungeon's map room. This device's own team is in gold.
+ */
+function drawBoard(kind: BoardKind) {
+  void board.refresh();
+  const rows = board.top(kind).slice(0, 5);
+  if (!rows.length) {
+    return;
+  }
+  const x = VW - 33 * U;
+  const step = 3.1 * U;
+  let y = VH / 2 - (rows.length + 1.2) * step * 0.5;
+  g.save();
+  g.fillStyle = "rgba(0, 0, 0, 0.45)";
+  g.fillRect(x - 1.5 * U, y - 2.2 * U, 33 * U, (rows.length + 2.2) * step + 2.6 * U);
+  g.textAlign = "left";
+  g.textBaseline = "middle";
+  g.font = `800 ${2.4 * U}px system-ui, sans-serif`;
+  g.fillStyle = "rgba(255, 255, 255, 0.7)";
+  g.fillText(kind === "quest" ? "Top teams: best wave" : "Top teams: most stars", x, y);
+  g.font = `600 ${2.1 * U}px system-ui, sans-serif`;
+  rows.forEach((row, n) => {
+    y += step;
+    g.fillStyle = row.me ? `hsla(${GOLD_HUE}, 100%, 65%, 0.95)` : "rgba(255, 255, 255, 0.6)";
+    g.fillText(`${n + 1}. ${row.name}`, x, y);
+    g.fillText(kind === "quest" ? `wave ${row.score}` : `★ ${row.score}`, x + 21 * U, y);
+  });
+  y += step * 1.2;
+  g.font = `600 ${1.8 * U}px system-ui, sans-serif`;
+  g.fillStyle = `hsla(${GOLD_HUE}, 100%, 65%, 0.8)`;
+  g.fillText(`You are the ${board.teamName()}`, x, y);
+  g.restore();
+}
+
 function drawQuest() {
   if (settings.play !== "quest") {
     return;
+  }
+  if (quest.over > 0 || !quest.wave) {
+    drawBoard("quest");
   }
   g.textAlign = "center";
   g.textBaseline = "middle";
@@ -5044,6 +5092,8 @@ for (const type of ["contextmenu", "gesturestart", "dblclick"]) {
 }
 
 onChange(applySettings);
+reportScores();
+void board.refresh();
 seedAmbient();
 resize();
 applySettings();

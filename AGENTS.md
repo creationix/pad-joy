@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/_revision/AGENTS.md, version 7c0845b5. -->
+<!-- From https://revision.studio/_revision/AGENTS.md, version ccc6d3e0. -->
 ## Live preview
 
 This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
@@ -21,11 +21,14 @@ If something about revision should change, or you had to work around it, don't o
 6. Before saying a deploy is live, check it: `curl -sI <url> | grep -i x-revision-commit` is the commit being served,
    which should be `git rev-parse HEAD`. For the session, `x-revision-root` is the tree in the agent's latest "published" line.
 
-Only files git doesn't ignore are served, so build output in an ignored directory isn't.
+Only files git doesn't ignore are served, so build output in an ignored directory isn't. A symbolic link is served as what it leads to,
+if that's inside the repository.
 
 ## No build step
 
 This project has no build step and no bundler: don't add Vite, webpack, a `dist/` directory, or packages from npm.
+That's for what's new. If the project already had a build before it came to revision, leave it be unless the user says otherwise:
+its output is served if it's tracked.
 
 - Write TypeScript and JSX directly, and import each file by its real name, such as `./game.ts`. Revision serves `.ts`, `.tsx` and `.jsx` files as JavaScript.
 - Revision takes the types away without checking them, so a type error can go live. Check them with `tsc --noEmit` before every push.
@@ -42,6 +45,36 @@ This project has no build step and no bundler: don't add Vite, webpack, a `dist/
   head of each HTML page it serves. What only one page needs stays in that page. Pages are in different directories, so give its addresses from the root, such as `/src/site.css`.
 - Write prose as Markdown: `guide.md` is served as a page at `guide.html`, and a directory with no `index.html` shows its `index.md` or `README.md`.
   Link to other Markdown files by their real names. To style those pages, put a `_layout.html` at the root with `{{title}}` and `{{content}}` in it.
+
+## When there's a new version
+
+A page reloads by itself when there's a new version, on a save or a push. A game, or anything that mustn't be interrupted, decides for itself,
+with `appUpdate`, which revision gives every page. It's made like a browser's own interface, after a service worker's registration:
+
+- `appUpdate.onupdatefound = (event) => { ... }`, or `appUpdate.addEventListener("updatefound", ...)`. The event has `oldVersion` and `newVersion`.
+  Reloading is what it does by default: `event.preventDefault()` keeps the page as it is.
+- `appUpdate.reload()` gets the new version and reloads to it. Call it when it suits the app, such as between levels, or from a
+  "new version" button.
+- `appUpdate.waiting` is the newer version there is, or null, for code that started listening late. `appUpdate.current` is the page's own.
+  `await appUpdate.update()` looks for one now.
+- Until it reloads, the page keeps the version it was loaded with. Reload before long: the server keeps only its last few versions for a page that hasn't.
+- A commit's address never changes, so nothing is ever found there. Nothing else gives pages `appUpdate`: use `window.appUpdate?.` in code that also runs elsewhere.
+
+## Offline and installable apps
+
+For an app that must work offline or install to a home screen, use revision's service worker. Don't write one, and don't
+version addresses by hand with `?v=` numbers or cache names.
+
+- Register it from the page: `navigator.serviceWorker.register("/_revision/sw.js", { scope: "/" })`. The scope is the directory the app
+  is served from, such as `"/web/"`.
+- It keeps one whole version of the app on the device and serves every file from it, so a page never gets a mix of old and new files.
+  When there's a new version it downloads only the files whose content changed, then the page reloads once, on a save or a push alike.
+- To leave directories out of what's downloaded ahead, name them from the scope: `/_revision/sw.js?skip=docs/,experiments/`.
+  Their files are still served, and kept once asked for.
+- It serves the files of the repository. A page made from Markdown, or a directory with no `index.html`, needs the network.
+  Calls to actions always do.
+- The new version is downloaded when the page reloads, or asks to: with a reload the page keeps for later, `appUpdate.reload()` fetches it first.
+- The web app manifest and its icons are the project's own files, as ever.
 
 ## Data on the server
 
@@ -78,7 +111,7 @@ this session's, and each commit's are separate worlds. The server side is writte
 Revision tells every page which version it is, so anyone can see at a glance what a URL is serving.
 
 - It sets `<meta name="version" content="...">` in each HTML page it serves, filling in the page's own tag or adding one.
-  A deploy's is its commit's date and time in UTC and the start of its id, such as `2026.11.29-1727+67997f9`. A session's ends `+live`.
+  A deploy's is its commit's date and time in UTC and the start of its id, such as `2026.11.29-1727+67997f9`. A session's is to the second, and ends `+live`.
 - The app reads the tag and shows it somewhere unobtrusive: `document.querySelector('meta[name="version"]').content`.
 - Don't stamp the version yourself. If this project has a hook that writes it on each commit, remove the hook.
 - `/_revision/version` on any of the project's addresses says the same as JSON, with the commit and the tree.
@@ -87,6 +120,8 @@ Revision tells every page which version it is, so anyone can see at a glance wha
 
 - The version tag is in `index.html`, holding `dev` for when the file is opened from disk. The game shows it on the
   start screen and at the foot of the settings panel.
+- The leaderboard is in `src/board.ts` and `_sql/`: each device is a team, named by two picks from fixed word lists, and the
+  server keeps its best quest wave and dungeon stars. Without a server the game plays on with no board.
 - The source is TypeScript in `src/`, checked strictly. A `pre-push` hook in `.githooks` runs `tsc --noEmit`;
   turn it on in a new checkout with `git config core.hooksPath .githooks`. It uses `tsc` if that is installed,
   and otherwise fetches it with `npx`, so nothing from npm is kept in the project.
