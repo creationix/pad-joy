@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/_revision/AGENTS.md, version db9145aa. -->
+<!-- From https://revision.studio/_revision/AGENTS.md, version da08cdd7. -->
 ## Live preview
 
 This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
@@ -55,7 +55,8 @@ an app open at once, work with no network, install to a home screen, and never t
 1. In each page's head:
    `<meta name="app-update" content="manual">`, `<link rel="manifest" href="/manifest.webmanifest">`,
    `<link rel="apple-touch-icon" href="/icons/180.png">`. Keep these in `_head.html` if there's more than one page.
-2. A `manifest.webmanifest` with `name`, `start_url`, `display: "standalone"`, and PNG icons of 192 and 512 pixels.
+2. A `manifest.webmanifest` with `name`, `start_url`, `display`, and PNG icons of 192 and 512 pixels.
+   "Feeling like an app on a phone", below, says what else goes in it and in the page.
 3. One module, loaded by every page, that registers revision's service worker and decides when to reload:
 
    ```ts
@@ -100,6 +101,29 @@ With no network, the app opens and runs from the device. A page that has nothing
 but the registration: it reloads by itself.
 
 The two sections that follow are the reference for each half.
+
+## Feeling like an app on a phone
+
+An app that's installed, or played on a phone at all, should behave like one, not like a page. From the first commit:
+
+- In the manifest: `"display": "fullscreen"` for a game, `"standalone"` for anything else, with `"display_override": ["fullscreen", "standalone"]`
+  where the first is wanted. Also `id` and `scope` (`"/"`), `start_url`, `theme_color` and `background_color` that match the page,
+  and `"orientation"` when the app only works one way up. Installed on iOS, an app is only ever standalone.
+- In the head: `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">`,
+  `<meta name="theme-color" content="...">`, and `<meta name="mobile-web-app-capable" content="yes">`.
+  Don't write `user-scalable=no`: iOS ignores it, and it takes zoom from people who need it on pages of text.
+- No double-tap zoom, and no delay on taps: `html { touch-action: manipulation; }`. On a game's canvas, or anything dragged,
+  `touch-action: none`, so a finger moves the game and not the page.
+- Nothing a page does that an app doesn't: `body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }`,
+  and on controls and the play area, `user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;`
+- The whole screen, and no more: size to `100dvh`, not `100vh`, and keep controls clear of notches and the home bar with
+  `padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)`.
+- In a browser tab, full screen is asked for, on a tap: `document.documentElement.requestFullscreen?.()`. An iPhone's browser has none,
+  which is one more reason to install. A game keeps the screen on while it's played: `navigator.wakeLock?.request("screen")`,
+  asked for again when the page becomes visible.
+- Sound starts on the first tap, never before: make or resume the `AudioContext` in that tap's handler.
+- Try it at a phone's size before saying it works: touch targets of 44 pixels or more, nothing that needs a hover, and both ways up
+  unless the manifest says one.
 
 ## When there's a new version
 
