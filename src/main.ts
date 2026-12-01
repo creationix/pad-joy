@@ -5,6 +5,7 @@ import { VERSION, settings, onChange } from "./settings.ts";
 import * as audio from "./audio.ts";
 import { admin } from "./admin.ts";
 import * as board from "./board.ts";
+import { applyUpdate, updateWaiting, waitedFor } from "./update.ts";
 import type { BoardKind } from "./board.ts";
 import type { Difficulty, Play, SettingKey, Theme } from "./settings.ts";
 import type { BaddieKind, Barrier, MazeMap, OrbKind, Patch, Point } from "./dungeon.ts";
@@ -4864,6 +4865,22 @@ function drawHints() {
 
 let last = 0;
 
+/** How long a new version waits for a quiet moment before a pause between rounds will do. */
+const UPDATE_PATIENCE = 600;
+
+/**
+ * Whether reloading to a new version now would spoil nobody's game: with
+ * nobody playing or everyone asleep, or as a quest ends. One that has waited
+ * a long while also takes a breather between versus rounds, or the map room.
+ */
+function goodTimeToUpdate() {
+  const awake = [...players.values()].some((p) => !p.asleep);
+  if (!awake || (settings.play === "quest" && quest.over > 0)) {
+    return true;
+  }
+  return waitedFor() > UPDATE_PATIENCE && ((settings.play === "versus" && versus.rest > 0) || inHub());
+}
+
 function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000 || 0);
   last = now;
@@ -4885,6 +4902,9 @@ function frame(now: number) {
   }
   updateBank(dt);
   updateVersus(dt);
+  if (updateWaiting() && !admin.open && goodTimeToUpdate()) {
+    applyUpdate();
+  }
   hintWait = Math.max(0, hintWait - dt);
   touchTired = Math.max(0, touchTired - dt);
 

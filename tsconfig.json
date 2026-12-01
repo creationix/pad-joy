@@ -17,11 +17,12 @@
     "skipLibCheck": true,
     "paths": {
       "/_revision/sql.js": [
-        "./src/revision.d.ts"
+        "./revision.d.ts"
       ]
     }
   },
   "include": [
-    "src"
+    "src",
+    "revision.d.ts"
   ]
 }

@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/_revision/AGENTS.md, version ccc6d3e0. -->
+<!-- From https://revision.studio/_revision/AGENTS.md, version d9749a33. -->
 ## Live preview
 
 This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
@@ -53,6 +53,8 @@ with `appUpdate`, which revision gives every page. It's made like a browser's ow
 
 - `appUpdate.onupdatefound = (event) => { ... }`, or `appUpdate.addEventListener("updatefound", ...)`. The event has `oldVersion` and `newVersion`.
   Reloading is what it does by default: `event.preventDefault()` keeps the page as it is.
+- Or say in the page that it never reloads by itself, which holds from the first moment: `<meta name="app-update" content="manual">`.
+  The event still comes.
 - `appUpdate.reload()` gets the new version and reloads to it. Call it when it suits the app, such as between levels, or from a
   "new version" button.
 - `appUpdate.waiting` is the newer version there is, or null, for code that started listening late. `appUpdate.current` is the page's own.
@@ -89,7 +91,14 @@ this session's, and each commit's are separate worlds. The server side is writte
 - A page calls one with `import { sql } from "/_revision/sql.js"`, then `const rows = await sql("add-score", { name, score })`.
   `run` from the same module also gives `changes` and `lastInsertRowid`. A parameter that's a list or an object arrives as JSON text.
 - Or by hand: `curl -d '{"name":"Ada","score":3}' <url>/_revision/sql/add-score`. A GET, with parameters in the address, may only read:
-  `<url>/_revision/sql/top?limit=10`. What's wrong with a call comes back as `{"error": "..."}`.
+  `<url>/_revision/sql/top?limit=10`. The answer itself is `{"rows": [...], "changes": 1, "lastInsertRowid": 7}`, which `sql()` takes the rows from.
+  What's wrong with a call comes back as `{"error": "..."}`.
+- Every parameter an action names must be sent: a missing one is an error, not null. Send `null` for one that's left out on purpose.
+- For TypeScript, keep the types in the project: `curl -fsS <server>/_revision/sql.d.ts > revision.d.ts`, and in the tsconfig,
+  `"paths": { "/_revision/sql.js": ["./revision.d.ts"] }`. They cover `appUpdate` too.
+- The SQL is in the repository, and so is served like any file: anyone can read every action and migration. Put no secret in one.
+- A new migration runs on the first call after it's pushed, before that call's action, and data is kept. While the session's agent
+  reconnects, calls answer `{"error": ...}` with status 503 for a moment: a page should carry on without them.
 - Anyone who can open the page can call every action with any parameters, so an action is the only guard there is:
   check in its SQL whatever must hold, with who's calling, which the server says and a page can't fake.
 - `$_visitor` is always there: an id for this browser at this address, with no sign-in. Use it for "my rows":
@@ -97,6 +106,10 @@ this session's, and each commit's are separate worlds. The server side is writte
 - `$_user` is who's signed in, or null: an id that's theirs in this project only. `$_name` and `$_picture` are what to show for them.
   There's never an email address. `$_owner` is 1 for the project's owner. A page may not send a parameter that starts with `_`.
 - An action says who may call it in a comment on a line of its own: `-- @signed-in`, or `-- @owner`. Anyone else is refused before it runs.
+- It says what else must hold the same way, with what to tell the caller when it doesn't:
+  `-- @require length($name) BETWEEN 1 AND 20 : A name is 1 to 20 letters.` The expression is SQL, and may read tables and parameters.
+  A call that's refused answers `{"error": "A name is 1 to 20 letters.", "refused": true}`, and `sql()` throws that with `refused` true.
+- `$_provider` is what they signed in with, such as `github`, as is `provider` of `await user()`.
 - Signing in is the server's: `import { user, signIn, signOut } from "/_revision/sql.js"`. `await user()` is `{ id, name, picture }` or null.
   `signIn()` sends the browser away to sign in and back to the same page. A call that needs it throws an error whose `signIn` is true.
   Anyone with a GitHub or Google account can sign in. Each address has its own sign-in, as it has its own data.
@@ -122,6 +135,10 @@ Revision tells every page which version it is, so anyone can see at a glance wha
   start screen and at the foot of the settings panel.
 - The leaderboard is in `src/board.ts` and `_sql/`: each device is a team, named by two picks from fixed word lists, and the
   server keeps its best quest wave and dungeon stars. Without a server the game plays on with no board.
+- `src/update.ts` holds a new version back until nobody is playing, everyone is asleep, or a quest has just ended
+  (`goodTimeToUpdate` in `src/main.ts`), and registers revision's service worker so the game installs and plays offline.
+  The settings panel has a button to update at once.
+- `revision.d.ts` is a copy of `<the project's address>/_revision/sql.d.ts`; fetch it again when revision's module changes.
 - The source is TypeScript in `src/`, checked strictly. A `pre-push` hook in `.githooks` runs `tsc --noEmit`;
   turn it on in a new checkout with `git config core.hooksPath .githooks`. It uses `tsc` if that is installed,
   and otherwise fetches it with `npx`, so nothing from npm is kept in the project.

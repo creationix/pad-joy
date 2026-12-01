@@ -1,0 +1,56 @@
+// New versions, and playing offline. Revision reloads a page as soon as there
+// is a new version of it; a game in full swing would rather wait, so this holds
+// the reload until the game says it's a good moment. It also turns on
+// revision's service worker, which keeps the whole game on the device.
+
+let waiting = false;
+let reloading = false;
+/** When the new version was first heard of, in milliseconds. */
+let since = 0;
+
+function found(): void {
+  if (!waiting) {
+    waiting = true;
+    since = Date.now();
+  }
+}
+
+const appUpdate = window.appUpdate;
+if (appUpdate) {
+  appUpdate.onupdatefound = (event) => {
+    event.preventDefault();
+    found();
+  };
+  if (appUpdate.waiting) {
+    found();
+  }
+}
+
+/** Whether there's a new version the page hasn't reloaded to yet. */
+export function updateWaiting(): boolean {
+  return waiting && !reloading;
+}
+
+/** How many seconds a new version has been waiting. */
+export function waitedFor(): number {
+  return waiting ? (Date.now() - since) / 1000 : 0;
+}
+
+/** Reloads to the new version. Call it when nobody would mind. */
+export function applyUpdate(): void {
+  if (!waiting || reloading) {
+    return;
+  }
+  reloading = true;
+  if (appUpdate) {
+    appUpdate.reload();
+  } else {
+    location.reload();
+  }
+}
+
+// Keeping the game on the device, to play with no network and to install.
+// Anywhere but on revision there's no such worker, and the game does without.
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/_revision/sw.js", { scope: "/" }).catch(() => {});
+}

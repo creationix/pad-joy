@@ -4,6 +4,7 @@
 import { SCHEMA, VERSION, settings, set } from "./settings.ts";
 import type { SchemaItem } from "./settings.ts";
 import { rename, teamName } from "./board.ts";
+import { applyUpdate, updateWaiting } from "./update.ts";
 
 interface Action {
   /** What its button says. One that changes is asked for each time the panel is drawn. */
@@ -34,6 +35,12 @@ const ACTIONS: Action[] = [
     label: () => `Leaderboard team: ${teamName()} (press for a new name)`,
     run() {
       rename();
+    },
+  },
+  {
+    label: () => (updateWaiting() ? "A new version is ready: press to update now" : `This is the newest version (${VERSION})`),
+    run() {
+      applyUpdate();
     },
   },
   {
