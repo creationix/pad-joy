@@ -63,6 +63,12 @@ export function applyUpdate(): void {
   }
 }
 
+/**
+ * Whether this is Safari on an iPhone or iPad with the game open in a tab, not yet put on the home screen.
+ * Only Safari there has `navigator.standalone`, and an iPad that calls itself a Mac has it too.
+ */
+export const canInstallOnIos = (navigator as Navigator & { standalone?: boolean }).standalone === false;
+
 // Keeping the game on the device, to play with no network and to install.
 // Anywhere but on revision there's no such worker, and the game does without.
 if ("serviceWorker" in navigator) {

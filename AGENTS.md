@@ -65,6 +65,8 @@ Each is one page. Read it before the work it's about, not all of them at the sta
   (`goodTimeToUpdate` in `src/main.ts`), and registers revision's service worker so the game installs and plays offline.
   While one waits, a notice shows in the bottom right corner: a tap on it, Menu on a gamepad, or the button in the
   settings panel updates at once.
+- In Safari on an iPhone or iPad, with the game not yet on the home screen (`canInstallOnIos`), the start screen and the
+  settings panel say how to install it; the panel also mentions Guided Access.
 - An update keeps the game as it stands: `takeSnapshot` and `putBack` in `src/main.ts` carry it over the reload in
   `sessionStorage`. When a change alters what they keep, raise `RESUME_FORMAT`, so an old page's game is dropped, not misread.
   `window.padjoy.state()` gives the same snapshot, for the console and for tests.

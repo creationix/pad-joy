@@ -4,7 +4,7 @@
 import { SCHEMA, VERSION, settings, set } from "./settings.ts";
 import type { SchemaItem } from "./settings.ts";
 import { rename, teamName } from "./board.ts";
-import { applyUpdate, updateWaiting } from "./update.ts";
+import { applyUpdate, canInstallOnIos, updateWaiting } from "./update.ts";
 
 interface Action {
   /** What its button says. One that changes is asked for each time the panel is drawn. */
@@ -102,6 +102,13 @@ function build() {
     row.append(opts);
     root.append(row);
     rows.push({ row, action, buttons: [button] });
+  }
+  if (canInstallOnIos) {
+    const install = document.createElement("p");
+    install.textContent =
+      "To install: in Safari, tap Share, then Add to Home Screen. From its icon the game fills the screen and plays with no network. " +
+      "To keep a child in the game, turn on Guided Access in Settings, under Accessibility, then triple-click the top or Home button.";
+    root.append(install);
   }
   const version = document.createElement("p");
   version.textContent = `Pad Joy, version ${VERSION}`;

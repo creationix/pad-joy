@@ -5,7 +5,7 @@ import { VERSION, settings, onChange } from "./settings.ts";
 import * as audio from "./audio.ts";
 import { admin } from "./admin.ts";
 import * as board from "./board.ts";
-import { applyUpdate, beforeReload, updateWaiting, waitedFor } from "./update.ts";
+import { applyUpdate, beforeReload, canInstallOnIos, updateWaiting, waitedFor } from "./update.ts";
 import type { BoardKind } from "./board.ts";
 import type { Difficulty, Play, SettingKey, Theme } from "./settings.ts";
 import type { BaddieKind, Barrier, MazeMap, OrbKind, Patch, Point } from "./dungeon.ts";
@@ -4843,6 +4843,12 @@ function drawHints() {
     g.font = `600 ${4 * U}px system-ui, sans-serif`;
     g.fillStyle = `rgba(255, 255, 255, ${0.3 + 0.2 * Math.sin(clock * 2)})`;
     g.fillText("Press any button, tap, or press a key", VW / 2, VH / 2);
+    if (canInstallOnIos) {
+      // On an iPhone or iPad, from the home screen the game fills the screen and plays with no network.
+      g.font = `500 ${2.2 * U}px system-ui, sans-serif`;
+      g.fillStyle = "rgba(255, 255, 255, 0.45)";
+      g.fillText("To install: tap Share, then Add to Home Screen", VW / 2, VH / 2 + 7 * U);
+    }
     // The version, out of the way, for checking which one a screen is running.
     g.font = `500 ${1.8 * U}px system-ui, sans-serif`;
     g.fillStyle = "rgba(255, 255, 255, 0.35)";
