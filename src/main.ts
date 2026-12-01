@@ -5,7 +5,7 @@ import { VERSION, settings, onChange } from "./settings.ts";
 import * as audio from "./audio.ts";
 import { admin } from "./admin.ts";
 import * as board from "./board.ts";
-import { applyUpdate, updateWaiting, waitedFor } from "./update.ts";
+import { applyUpdate, beforeReload, updateWaiting, waitedFor } from "./update.ts";
 import type { BoardKind } from "./board.ts";
 import type { Difficulty, Play, SettingKey, Theme } from "./settings.ts";
 import type { BaddieKind, Barrier, MazeMap, OrbKind, Patch, Point } from "./dungeon.ts";
@@ -3478,6 +3478,11 @@ function pollGamepads(dt: number) {
       }
       player.charge = 0;
     }
+    // Menu takes a waiting update, with the game kept as it stands.
+    if (pressed(9) && updateWaiting()) {
+      applyUpdate();
+      return;
+    }
     // View and Menu: a new colour.
     if (pressed(8) || pressed(9)) {
       player.hue = (player.hue + 47) % 360;
@@ -4851,6 +4856,33 @@ function drawHints() {
     g.fillStyle = "rgba(255, 255, 255, 0.4)";
     g.fillText("Tap the screen once to turn sound on", VW / 2, (maze || settings.play === "quest" ? 15 : 5) * U);
   }
+  updateBox = null;
+  if (updateWaiting()) {
+    // A new version is waiting for a quiet moment: say so, and how to have it now.
+    const text = "New version ready";
+    const more = "tap here, or press Menu on a gamepad";
+    g.font = `700 ${2.2 * U}px system-ui, sans-serif`;
+    const wide = Math.max(g.measureText(text).width, g.measureText(more).width * 0.75) + 7 * U;
+    const x = VW - wide - 2 * U;
+    const y = VH - 9 * U;
+    updateBox = { x, y, w: wide, h: 7 * U };
+    g.fillStyle = "rgba(0, 0, 0, 0.6)";
+    g.beginPath();
+    g.roundRect(x, y, wide, 7 * U, 2 * U);
+    g.fill();
+    // A dot that pulses, so the eye finds it.
+    g.beginPath();
+    g.arc(x + 2.6 * U, y + 3.5 * U, (0.9 + 0.25 * Math.sin(clock * 4)) * U, 0, Math.PI * 2);
+    g.fillStyle = `hsl(${GOLD_HUE}, 100%, 62%)`;
+    g.fill();
+    g.textAlign = "left";
+    g.fillStyle = "rgba(255, 255, 255, 0.92)";
+    g.fillText(text, x + 5 * U, y + 2.5 * U);
+    g.font = `500 ${1.65 * U}px system-ui, sans-serif`;
+    g.fillStyle = "rgba(255, 255, 255, 0.6)";
+    g.fillText(more, x + 5 * U, y + 5 * U);
+    g.textAlign = "center";
+  }
   if (cornerHold > 0) {
     for (const x of [0, VW]) {
       g.beginPath();
@@ -4864,6 +4896,9 @@ function drawHints() {
 // ---------------------------------------------------------------- loop
 
 let last = 0;
+
+/** Where the "new version" notice is on the screen while it shows, for a tap to find. */
+let updateBox: { x: number; y: number; w: number; h: number } | null = null;
 
 /** How long a new version waits for a quiet moment before a pause between rounds will do. */
 const UPDATE_PATIENCE = 600;
@@ -4998,6 +5033,11 @@ async function keepAwake() {
 
 canvas.addEventListener("pointerdown", (event) => {
   event.preventDefault();
+  if (updateBox && updateWaiting() && event.clientX >= updateBox.x && event.clientX <= updateBox.x + updateBox.w && event.clientY >= updateBox.y && event.clientY <= updateBox.y + updateBox.h) {
+    // A tap on the notice: update now.
+    applyUpdate();
+    return;
+  }
   audio.unlock();
   keepAwake();
   const id = `ptr${event.pointerId}`;
@@ -5111,10 +5151,187 @@ for (const type of ["contextmenu", "gesturestart", "dblclick"]) {
   document.addEventListener(type, (event) => event.preventDefault());
 }
 
+// ------------------------------------------------- carrying on after an update
+
+const RESUME_STORE = "padjoy.resume.v1";
+/** Raised whenever what is kept changes shape, so an old page's game isn't read wrongly by a new one. */
+const RESUME_FORMAT = 1;
+/** A kept game is only picked up straight after the reload it was kept for. */
+const RESUME_WITHIN = 60_000;
+
+/** The game as it stands, as plain data: who is playing, what is in play, and how far along it is. */
+function takeSnapshot() {
+  const map = maze;
+  return {
+    format: RESUME_FORMAT,
+    at: Date.now(),
+    play: settings.play,
+    U,
+    W,
+    H,
+    clock,
+    joined,
+    themePinned,
+    spawned,
+    popStep,
+    chaserWait,
+    pickupWait,
+    bankWait,
+    celebrating,
+    jar,
+    bank,
+    cam: { ...cam },
+    // Fingers have lifted by the time the page is back, so only players with a body are kept.
+    players: [...players.values()].filter((p) => p.kind !== "touch").map((p) => ({ ...p, pad: null, prev: [], nav: {} })),
+    // One thing pointing at another is kept as where the other is in its list, or its id.
+    chasers: chasers.map((c) => ({ ...c, twin: null, twinAt: c.twin ? chasers.indexOf(c.twin) : -1 })),
+    targets: targets.map((t) => ({ ...t, by: null, byId: t.by?.id ?? null })),
+    shots: shots.map((q) => ({ ...q, last: null })),
+    drifters,
+    strays,
+    pickups,
+    bolts,
+    rockets,
+    quest: { ...quest },
+    versus: { ...versus, winner: null, winnerId: versus.winner?.id ?? null },
+    dungeon: map && {
+      level: dungeon.level,
+      gems: dungeon.gems,
+      kos: dungeon.kos,
+      secrets: dungeon.secrets,
+      keys: [...dungeon.keys],
+      done: dungeon.done,
+      result: dungeon.result,
+      homeArmed: dungeon.homeArmed,
+      // A level is the same maze every time, so only what has changed in it is kept.
+      gemsTaken: map.gems.map((gem) => Boolean(gem.taken)),
+      keysTaken: map.keys.map((key) => Boolean(key.taken)),
+      treasuresTaken: map.treasures.map((treasure) => Boolean(treasure.taken)),
+      densAwake: map.dens.map((den) => Boolean(den.awake)),
+      barriersOpen: map.barriers.map((barrier) => barrier.open),
+      patchesGone: map.patches.map((patch) => patch.gone),
+      platesLeft: map.plates.map((plate) => plate.left || 0),
+    },
+  };
+}
+
+type Snapshot = ReturnType<typeof takeSnapshot>;
+
+function refill<T>(list: T[], kept: T[]) {
+  list.length = 0;
+  list.push(...kept);
+}
+
+/** Puts a kept game back. It throws if what was kept doesn't fit this version. */
+function putBack(snap: Snapshot) {
+  const kept = snap.dungeon;
+  if (kept) {
+    loadDungeon(kept.level);
+    const map = maze;
+    if (!map) {
+      throw new Error("no maze");
+    }
+    map.gems.forEach((gem, n) => (gem.taken = Boolean(kept.gemsTaken[n])));
+    map.keys.forEach((key, n) => (key.taken = Boolean(kept.keysTaken[n])));
+    map.treasures.forEach((treasure, n) => (treasure.taken = Boolean(kept.treasuresTaken[n])));
+    map.dens.forEach((den, n) => (den.awake = Boolean(kept.densAwake[n])));
+    map.patches.forEach((patch, n) => (patch.gone = Boolean(kept.patchesGone[n])));
+    map.plates.forEach((plate, n) => (plate.left = kept.platesLeft[n] || 0));
+    map.barriers.forEach((barrier, n) => {
+      if (barrier.open !== Boolean(kept.barriersOpen[n])) {
+        setBarrier(map, barrier, !barrier.open);
+      }
+    });
+    dungeon.gems = kept.gems;
+    dungeon.kos = kept.kos;
+    dungeon.secrets = kept.secrets;
+    dungeon.keys = new Set(kept.keys);
+    dungeon.done = kept.done;
+    dungeon.result = kept.result;
+    dungeon.homeArmed = kept.homeArmed;
+  }
+  for (const saved of snap.players) {
+    const p = addPlayer(saved.id, saved.kind, saved.x, saved.y);
+    Object.assign(p, saved, { pad: null, prev: [], nav: {} });
+  }
+  refill(chasers, snap.chasers.map(({ twinAt: _, ...c }) => c));
+  snap.chasers.forEach((c, n) => (chasers[n].twin = chasers[c.twinAt] || null));
+  refill(targets, snap.targets.map(({ byId, ...t }) => ({ ...t, by: (byId && players.get(byId)) || null })));
+  refill(shots, snap.shots);
+  refill(drifters, snap.drifters);
+  refill(strays, snap.strays);
+  refill(pickups, snap.pickups);
+  refill(bolts, snap.bolts);
+  refill(rockets, snap.rockets);
+  const { winnerId, ...round } = snap.versus;
+  Object.assign(versus, round, { winner: (winnerId && players.get(winnerId)) || null });
+  Object.assign(quest, snap.quest, { best: quest.best });
+  bank = snap.bank;
+  jar = snap.jar;
+  clock = snap.clock;
+  joined = snap.joined;
+  themePinned = snap.themePinned;
+  spawned = snap.spawned;
+  popStep = snap.popStep;
+  chaserWait = snap.chaserWait;
+  pickupWait = snap.pickupWait;
+  bankWait = snap.bankWait;
+  celebrating = snap.celebrating;
+  cam.x = snap.cam.x;
+  cam.y = snap.cam.y;
+  if (kept) {
+    // A dungeon is measured in U, which a screen of another size changes.
+    rescale(U / snap.U);
+  } else if (snap.W !== W || snap.H !== H) {
+    // Outside one, everything is placed on the screen: it keeps its place as a share of it.
+    const lists: Iterable<Point & { buddies?: Point[]; tail?: Point[] }>[] = [players.values(), chasers, drifters, targets, pickups, strays, shots, bolts, rockets, bank ? [bank] : []];
+    for (const list of lists) {
+      for (const o of list) {
+        for (const at of [o, ...(o.buddies || []), ...(o.tail || [])]) {
+          at.x *= W / snap.W;
+          at.y *= H / snap.H;
+        }
+      }
+    }
+  }
+  syncTheme();
+}
+
+/** Picks up the game an update interrupted, if this page is the reload that followed. */
+function resume() {
+  let snap: Snapshot | null = null;
+  try {
+    const raw = sessionStorage.getItem(RESUME_STORE);
+    sessionStorage.removeItem(RESUME_STORE);
+    snap = raw ? JSON.parse(raw) : null;
+  } catch {
+    // No storage, or nothing readable in it: a fresh start.
+    return;
+  }
+  if (!snap || snap.format !== RESUME_FORMAT || snap.play !== settings.play || Date.now() - snap.at > RESUME_WITHIN) {
+    return;
+  }
+  try {
+    putBack(snap);
+    floater("Updated!", VW / 2 + cam.x, VH * 0.3 + cam.y, GOLD_HUE, 8);
+  } catch {
+    // What was kept doesn't fit this version. It has been thrown away, so loading again starts clean.
+    location.reload();
+  }
+}
+
+beforeReload(() => {
+  sessionStorage.setItem(RESUME_STORE, JSON.stringify(takeSnapshot()));
+});
+
+/** For looking at the game from the browser's console, and for tests. */
+Object.assign(window, { padjoy: { state: takeSnapshot } });
+
 onChange(applySettings);
 reportScores();
 void board.refresh();
 seedAmbient();
 resize();
 applySettings();
+resume();
 requestAnimationFrame(frame);

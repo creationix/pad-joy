@@ -36,12 +36,26 @@ export function waitedFor(): number {
   return waiting ? (Date.now() - since) / 1000 : 0;
 }
 
-/** Reloads to the new version. Call it when nobody would mind. */
+const leaving: (() => void)[] = [];
+
+/** Something to do just before the page reloads to a new version, such as keeping the game as it stands. */
+export function beforeReload(task: () => void): void {
+  leaving.push(task);
+}
+
+/** Reloads to the new version. Call it when nobody would mind, or when someone asks. */
 export function applyUpdate(): void {
   if (!waiting || reloading) {
     return;
   }
   reloading = true;
+  for (const task of leaving) {
+    try {
+      task();
+    } catch {
+      // The reload matters more than what was to be kept.
+    }
+  }
   if (appUpdate) {
     appUpdate.reload();
   } else {

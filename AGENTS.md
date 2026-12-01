@@ -1,8 +1,9 @@
-<!-- From https://revision.studio/_revision/AGENTS.md, version 154d277a. -->
+<!-- From https://revision.studio/_revision/AGENTS.md, version b70633c1. -->
 ## Live preview
 
 This repository is served live by revision while you work. Revision is in early development, and this section and its agent change often.
-This section is a copy of https://revision.studio/_revision/AGENTS.md: when the agent says it's out of date, replace it with that, whole.
+This section is a copy of https://revision.studio/usage.md: when the agent says it's out of date, replace it with that, whole.
+If you were sent to that address to set a repository up, put all of it in the repository's `AGENTS.md`, with its first line, then follow it from step 1.
 If something about revision should change, or you had to work around it, don't only adapt here: tell the user, so it can be fixed for every project.
 
 1. At the start of each session, get the current agent: `curl -fsSLO https://revision.studio/_revision/agent.mjs`. Keep it in `.gitignore`.
@@ -45,6 +46,45 @@ its output is served if it's tracked.
   head of each HTML page it serves. What only one page needs stays in that page. Pages are in different directories, so give its addresses from the root, such as `/src/site.css`.
 - Write prose as Markdown: `guide.md` is served as a page at `guide.html`, and a directory with no `index.html` shows its `index.md` or `README.md`.
   Link to other Markdown files by their real names. To style those pages, put a `_layout.html` at the root with `{{title}}` and `{{content}}` in it.
+
+## Start every app this way: offline, and reloading at the right moment
+
+Do this from the first commit of any app, game or tool, not as something to add later. It costs a few lines, and it's what makes
+an app open at once, work with no network, install to a home screen, and never throw away what someone is in the middle of.
+
+1. In each page's head:
+   `<meta name="app-update" content="manual">`, `<link rel="manifest" href="/manifest.webmanifest">`,
+   `<link rel="apple-touch-icon" href="/icons/180.png">`. Keep these in `_head.html` if there's more than one page.
+2. A `manifest.webmanifest` with `name`, `start_url`, `display: "standalone"`, and PNG icons of 192 and 512 pixels.
+3. One module, loaded by every page, that registers revision's service worker and decides when to reload:
+
+   ```ts
+   // update.ts
+   const updates = window.appUpdate;
+   navigator.serviceWorker?.register("/_revision/sw.js", { scope: "/" }).catch(() => {});
+
+   /** Whether someone is in the middle of something a reload would lose. The app says. */
+   let busy = () => false;
+   export function setBusy(check: () => boolean) { busy = check; }
+
+   /** Reloads to the new version if there is one, and nobody's in the middle of anything. */
+   export function updateWhenIdle() {
+     if (updates?.waiting && !busy()) void updates.reload();
+   }
+   updates?.addEventListener("updatefound", updateWhenIdle);
+   ```
+
+4. The app calls `setBusy` once, with what "in the middle of something" means for it: a level being played, a form half filled in.
+   It calls `updateWhenIdle()` at each natural pause, such as the end of a level or a return to a menu, and shows a small
+   "new version" control, which calls `appUpdate.reload()`, whenever `appUpdate.waiting` is set.
+5. Keep what must survive a reload where a reload can't lose it: `localStorage`, or the server's data. Then reloading at a pause is free.
+
+How it then behaves: with nobody busy, a save or a push shows within a second or two, so working on the session feels instant.
+With someone busy, nothing interrupts them, and the new version arrives at the next pause, with only the changed files downloaded.
+With no network, the app opens and runs from the device. A page that has nothing to lose, such as a document, can leave all this out
+but the registration: it reloads by itself.
+
+The two sections that follow are the reference for each half.
 
 ## When there's a new version
 
@@ -144,7 +184,11 @@ Revision tells every page which version it is, so anyone can see at a glance wha
   server keeps its best quest wave and dungeon stars. Without a server the game plays on with no board.
 - `src/update.ts` holds a new version back until nobody is playing, everyone is asleep, or a quest has just ended
   (`goodTimeToUpdate` in `src/main.ts`), and registers revision's service worker so the game installs and plays offline.
-  The settings panel has a button to update at once.
+  While one waits, a notice shows in the bottom right corner: a tap on it, Menu on a gamepad, or the button in the
+  settings panel updates at once.
+- An update keeps the game as it stands: `takeSnapshot` and `putBack` in `src/main.ts` carry it over the reload in
+  `sessionStorage`. When a change alters what they keep, raise `RESUME_FORMAT`, so an old page's game is dropped, not misread.
+  `window.padjoy.state()` gives the same snapshot, for the console and for tests.
 - `revision.d.ts` is a copy of `https://revision.studio/_revision/sql.d.ts`; fetch it again when the agent says it is out of date.
 - The source is TypeScript in `src/`, checked strictly. A `pre-push` hook in `.githooks` runs `tsc --noEmit`;
   turn it on in a new checkout with `git config core.hooksPath .githooks`. It uses `tsc` if that is installed,
