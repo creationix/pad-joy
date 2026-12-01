@@ -9,8 +9,8 @@ import { applyUpdate, beforeReload, canInstallOnIos, updateWaiting, waitedFor } 
 import type { BoardKind } from "./board.ts";
 import type { Difficulty, Play, SettingKey, Theme } from "./settings.ts";
 import type { BaddieKind, Barrier, MazeMap, OrbKind, Patch, Point } from "./dungeon.ts";
-import type { Baddie, Bank, Bolt, Buddy, Drifter, Floater, LedgerEntry, LevelDetail, LevelResult, Mote, Mover, Particle, Pickup, Player, PlayerKind, Rocket, Shot, Stray, Target, TargetKind, Mods } from "./types.ts";
-import { BOSSES, CELL, LEVELS, barrierAt, buildHub, buildLevel, cellAt, distances, isSolid, middle, patchAt, setBarrier, toward } from "./dungeon.ts";
+import type { Baddie, Bank, Bolt, Drifter, Floater, LedgerEntry, LevelDetail, LevelResult, Mote, Mover, Particle, Pickup, Player, PlayerKind, Rocket, Shot, Stray, Target, TargetKind, Mods } from "./types.ts";
+import { BOSSES, CELL, LEVELS, buildHub, buildLevel, cellAt, distances, isSolid, middle, patchAt, setBarrier, toward } from "./dungeon.ts";
 
 const canvas = document.getElementById("stage") as HTMLCanvasElement;
 // Every browser that runs modules has a 2D canvas.

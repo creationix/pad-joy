@@ -76,3 +76,8 @@ Each is one page. Read it before the work it's about, not all of them at the sta
   and otherwise fetches it with `npx`, so nothing from npm is kept in the project.
 - The viewport keeps `user-scalable=no`, against revision's general advice to leave zoom to the reader: this is a full-screen
   game for a toddler with no text to read, where a pinch that zooms the page is the hazard.
+- The code has a budget, in `code-budget.json`, counted over `src/` by `code-budget.mjs` (a copy of
+  `https://revision.studio/_revision/code-budget.mjs`). The `pre-push` hook runs it after the type check. When it fails,
+  make something simpler first; `node code-budget.mjs --update` is for growth that is meant, and its change goes in the
+  same commit. `node code-budget.mjs --show` says where the code is: nearly all of it is `src/main.ts`.
+- The type check also refuses unused imports, locals and parameters, so code a change made unnecessary is found.

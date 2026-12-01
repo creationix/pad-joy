@@ -2,7 +2,9 @@
 # Revision serves TypeScript without checking it, so it is checked here, before anything goes out.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 if command -v tsc >/dev/null 2>&1; then
-  tsc --noEmit
+  tsc --noEmit || exit 1
 else
-  npx --yes --package typescript tsc --noEmit
+  npx --yes --package typescript tsc --noEmit || exit 1
 fi
+# The code has a budget: when this fails, make something simpler before raising it (see AGENTS.md).
+node code-budget.mjs
