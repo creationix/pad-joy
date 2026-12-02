@@ -33,22 +33,23 @@ html, body {
   padding: max(14px, env(safe-area-inset-top)) 14px 14px;
   overflow-y: auto;
   touch-action: pan-y;
+  overscroll-behavior: contain;
   background: rgba(12, 12, 22, 0.86);
   border-left: 1px solid rgba(255, 255, 255, 0.12);
   color: #d8d8e6;
-  font-size: 14px;
+  font-size: 16px;
 }
 #admin[hidden] { display: none; }
 
 #admin h1 {
   margin: 0 0 4px;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 600;
   color: #fff;
 }
 #admin p {
   margin: 0 0 12px;
-  font-size: 12px;
+  font-size: 16px;
   line-height: 1.4;
   color: #8f8fa6;
 }
@@ -64,8 +65,8 @@ html, body {
   background: rgba(255, 255, 255, 0.06);
 }
 #admin .label {
-  font-size: 11px;
-  letter-spacing: 0.06em;
+  font-size: 16px;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: #8f8fa6;
   margin-bottom: 5px;

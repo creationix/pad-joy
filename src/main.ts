@@ -5153,9 +5153,13 @@ window.addEventListener("blur", () => keysDown.clear());
 window.addEventListener("resize", resize);
 window.addEventListener("orientationchange", resize);
 document.addEventListener("visibilitychange", keepAwake);
-for (const type of ["contextmenu", "gesturestart", "dblclick"]) {
-  document.addEventListener(type, (event) => event.preventDefault());
+// No zooming, no long-press menu, no text selection: Safari on iOS ignores the viewport's limits, so its gestures are refused here too.
+for (const type of ["contextmenu", "dragstart", "selectstart", "gesturestart", "gesturechange", "gestureend", "dblclick"]) {
+  document.addEventListener(type, (event) => event.preventDefault(), { passive: false });
 }
+document.addEventListener("touchmove", (event) => {
+  if (event.touches.length > 1) event.preventDefault();
+}, { passive: false });
 
 // ------------------------------------------------- carrying on after an update
 
