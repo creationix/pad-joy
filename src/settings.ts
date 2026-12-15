@@ -14,6 +14,7 @@ export interface Settings {
   theme: Theme;
   style: "neon" | "pastel" | "chunky";
   play: Play;
+  controls: Switch;
   roam: Switch;
   difficulty: Difficulty;
   danger: "off" | "some" | "lots";
@@ -45,6 +46,7 @@ export const SCHEMA: readonly SchemaItem[] = [
   item("theme", "Theme (a dungeon level has its own, until you pick one here)", ["space", "ocean", "garden", "lava", "ice", "oil"], "space"),
   item("style", "Style", ["neon", "pastel", "chunky"], "neon"),
   item("play", "Play", ["poke", "pop", "count", "quest", "dungeon", "versus"], "pop"),
+  item("controls", "Touch stick and buttons", ["off", "on"], "off"),
   item("roam", "Auto-move (for buttons-only players)", ["off", "on"], "on"),
   item("difficulty", "Difficulty", ["easy", "medium", "hard"], "easy"),
   item("danger", "Baddies (they ignore auto-move players; a quest always has them)", ["off", "some", "lots"], "some"),

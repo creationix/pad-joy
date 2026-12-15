@@ -79,6 +79,7 @@ export interface Player extends Point {
   strike: number;
   cool: number;
   coolMax: number;
+  fireCool: number;
   faceX: number;
   faceY: number;
   driving: boolean;

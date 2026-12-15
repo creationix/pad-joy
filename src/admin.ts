@@ -70,7 +70,8 @@ function build() {
   }
   const help = document.createElement("p");
   help.textContent =
-    "Open with Esc, both top corners, or LB + RB + both stick clicks. " +
+    "Fire with Z or RB. Dash with X or LB. Hold C or a trigger to charge. " +
+    "Pause with Esc, both top corners, or LB + RB + both stick clicks. " +
     "On the gamepad: D-pad to move, A to change, B to close.";
   root.append(resume, title, status, help);
   if (document.fullscreenEnabled) {

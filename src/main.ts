@@ -110,8 +110,8 @@ const DANGER = {
   lots: { chasers: 2, drifters: 4 },
 };
 /**
- * Weapons, picked up as floating orbs. One replaces the dash until its shots
- * run out. Shots obey a chaser's shield as a dash does, except the comet.
+ * Floating orbs upgrade the basic shot. Shots obey a chaser's shield
+ * as a dash does, except the comet.
  */
 interface WeaponSpec {
   name: string;
@@ -767,12 +767,8 @@ function edgeSpot(): Point {
 }
 
 /** A short, fast lunge. Nothing can hurt a dashing player, and it can strike a chaser. */
-function startDash(p: Player, fire = true) {
+function startDash(p: Player) {
   if (p.cool > 0 || p.ko > 0 || p.bubble) {
-    return;
-  }
-  if (p.weapon && fire) {
-    shoot(p);
     return;
   }
   const push = Math.hypot(p.moveX, p.moveY);
@@ -1511,12 +1507,13 @@ function volley(p: Player, angles: number[]) {
       last: null,
     });
   }
+  if (!p.weapon) audio.sfx.shoot("spread");
   for (const kind of kindsOf(p.mods)) {
     audio.sfx.shoot(kind);
   }
 }
 
-/** Uses up shots; with none left the weapons are gone and the dash is back. */
+/** Spending the last upgraded shot restores the basic shot. */
 function spend(p: Player, amount: number) {
   p.ammo -= amount;
   if (p.ammo <= 0) {
@@ -1528,6 +1525,7 @@ function spend(p: Player, amount: number) {
 
 /** Fires what a player holds, the way it is steering or facing. */
 function shoot(p: Player) {
+  if (p.fireCool > 0 || p.ko > 0 || p.bubble) return;
   const count = p.mods.spread ? 3 + p.mods.spread * 2 : 1;
   const push = Math.hypot(p.moveX, p.moveY);
   const aim = push > 0.3 ? Math.atan2(p.moveY, p.moveX) : Math.atan2(p.faceY, p.faceX);
@@ -1537,9 +1535,8 @@ function shoot(p: Player) {
   }
   volley(p, angles);
   rumble(p, p.mods.comet ? 0.9 : 0.4, 0.6, p.mods.comet ? 200 : 90);
-  spend(p, 1);
-  p.cool = 0.35;
-  p.coolMax = 0.35;
+  if (p.weapon) spend(p, 1);
+  p.fireCool = 0.35;
   p.fierce = 0.3;
   p.vx -= Math.cos(aim) * 25 * U;
   p.vy -= Math.sin(aim) * 25 * U;
@@ -1607,7 +1604,7 @@ function updateWeapons(dt: number) {
       p.weapon = k.kind;
       p.ammo = Math.min(MAX_AMMO, p.ammo + w.ammo);
       p.boing = 1;
-      p.cool = 0;
+      p.fireCool = 0;
       for (let n = 0; n < 30; n++) {
         spark(k.x, k.y, w.hue + rand(-15, 15), 60, rand(0.5, 1.1), rand(0.8, 1.8));
       }
@@ -3246,6 +3243,7 @@ function addPlayer(id: string, kind: PlayerKind, x: number, y: number) {
     strike: 0,
     cool: 0,
     coolMax: 1,
+    fireCool: 0,
     faceX: 1,
     faceY: 0,
     driving: false,
@@ -3316,10 +3314,7 @@ function grow(p: Player, id: string, amount: number, dt: number) {
       p.charge = 0;
       p.spent = true;
       audio.sfx.chargeEnd(id);
-      audio.sfx.fizzle();
-      for (let i = 0; i < 10; i++) {
-        spark(p.x, p.y, p.hue, 12, rand(0.3, 0.6), rand(0.4, 0.8));
-      }
+      fizzle(p);
       return;
     }
   } else {
@@ -3328,7 +3323,6 @@ function grow(p: Player, id: string, amount: number, dt: number) {
   audio.sfx.charge(id, p.charge);
 }
 
-/** The player let go: the next hold can charge again. */
 /** A charge let go too soon: a puff, and nothing more. */
 function fizzle(p: Player) {
   audio.sfx.fizzle();
@@ -3353,6 +3347,25 @@ function faceBurst(player: Player, index: number) {
   if (settings.play !== "count") {
     audio.say(button.name);
   }
+}
+
+/** C, Space and the triggers charge the same blast. A short keyboard tap also pops. */
+function releaseCharge(p: Player) {
+  if (!p.spent && !p.charge) return;
+  letGo(p);
+  audio.sfx.chargeEnd(p.id);
+  if (p.charge >= MIN_CHARGE) {
+    burst(p.x, p.y, p.hue, 1 + p.charge * 2.5, p);
+    audio.sfx.big(p.charge);
+    if (p.weapon && p.charge >= FULL_CHARGE) nova(p);
+    rumble(p, 1, 0.6, 150 + p.charge * 250);
+    p.boing = 1;
+  } else if (p.charge > 0.15) {
+    fizzle(p);
+  } else if (p.kind === "keys" && p.charge > 0) {
+    faceBurst(p, Math.floor(Math.random() * BUTTONS.length));
+  }
+  p.charge = 0;
 }
 
 function pollGamepads(dt: number) {
@@ -3384,9 +3397,7 @@ function pollGamepads(dt: number) {
       }
       player = addPlayer(id, "pad", rand(0.3, 0.7) * W, rand(0.3, 0.7) * H);
       player.pad = pad;
-      player.prev = down;
       rumble(player, 0.6, 0.6, 200);
-      continue;
     }
     player.pad = pad;
     const pressed = (i: number) => down[i] && !player.prev[i];
@@ -3395,7 +3406,8 @@ function pollGamepads(dt: number) {
     }
 
     // The grown-up combo: both bumpers and both stick clicks, held.
-    if (down[4] && down[5] && down[10] && down[11]) {
+    const openingMenu = down[4] && down[5] && down[10] && down[11];
+    if (openingMenu) {
       if (!player.comboLatch) {
         player.combo += dt;
         if (player.combo >= COMBO_SECONDS) {
@@ -3459,12 +3471,9 @@ function pollGamepads(dt: number) {
         faceBurst(player, i);
       }
     }
-    // Left bumper: dash, always. Right bumper: fire a held weapon, or dash without one.
-    if (pressed(4)) {
-      startDash(player, false);
-    }
-    if (pressed(5)) {
-      startDash(player, true);
+    if (!openingMenu) {
+      if (pressed(4)) startDash(player);
+      if (pressed(5)) shoot(player);
     }
     // Triggers: squeeze to grow, let go to pop.
     const squeeze = Math.max(pad.buttons[6]?.value || 0, pad.buttons[7]?.value || 0);
@@ -3475,21 +3484,8 @@ function pollGamepads(dt: number) {
         player.chargeBuzz = 0.1;
         rumble(player, 0, 0.15 + player.charge * 0.35, 120);
       }
-    } else if (player.charge > 0 || player.spent) {
-      letGo(player);
-      audio.sfx.chargeEnd(id);
-      if (player.charge >= MIN_CHARGE) {
-        burst(player.x, player.y, player.hue, 1 + player.charge * 2.5, player);
-        audio.sfx.big(player.charge);
-        if (player.weapon && player.charge >= FULL_CHARGE) {
-          nova(player);
-        }
-        rumble(player, 1, 0.6, 150 + player.charge * 250);
-        player.boing = 1;
-      } else if (player.charge > 0.15) {
-        fizzle(player);
-      }
-      player.charge = 0;
+    } else {
+      releaseCharge(player);
     }
     // Menu takes a waiting update, with the game kept as it stands.
     if (pressed(9) && updateWaiting()) {
@@ -3526,6 +3522,9 @@ function pollGamepads(dt: number) {
 }
 
 const keysDown = new Set<string>();
+const fireKeys = new Set(["z", "f", "enter"]);
+const dashKeys = new Set(["x", "shift"]);
+const chargeKeys = ["c", " "];
 
 function pollKeyboard(dt: number) {
   const player = players.get("keys");
@@ -3538,31 +3537,24 @@ function pollKeyboard(dt: number) {
     player.moveY = 0;
     return;
   }
-  // Space: hold to grow, let go to pop, as the triggers do. A quick tap is a burst.
-  if (keysDown.has(" ")) {
+  if (chargeKeys.some(key => keysDown.has(key))) {
     wake(player);
     grow(player, "keys", dt, dt);
-  } else if (player.spent) {
-    letGo(player);
-  } else if (player.charge > 0) {
-    letGo(player);
-    audio.sfx.chargeEnd("keys");
-    if (player.charge >= MIN_CHARGE) {
-      burst(player.x, player.y, player.hue, 1 + player.charge * 2.5, player);
-      audio.sfx.big(player.charge);
-      if (player.weapon && player.charge >= FULL_CHARGE) {
-        nova(player);
-      }
-    } else if (player.charge > 0.15) {
-      fizzle(player);
-    } else {
-      faceBurst(player, Math.floor(Math.random() * BUTTONS.length));
-    }
-    player.boing = 1;
-    player.charge = 0;
+  } else {
+    releaseCharge(player);
   }
-  player.moveX = (keysDown.has("ArrowRight") ? 1 : 0) - (keysDown.has("ArrowLeft") ? 1 : 0);
-  player.moveY = (keysDown.has("ArrowDown") ? 1 : 0) - (keysDown.has("ArrowUp") ? 1 : 0);
+  steer(player);
+}
+
+function steer(player: Player) {
+  if (stickPointer !== null) {
+    player.moveX = stickX;
+    player.moveY = stickY;
+    wake(player);
+    return;
+  }
+  player.moveX = (keysDown.has("arrowright") ? 1 : 0) - (keysDown.has("arrowleft") ? 1 : 0);
+  player.moveY = (keysDown.has("arrowdown") ? 1 : 0) - (keysDown.has("arrowup") ? 1 : 0);
   if (player.moveX && player.moveY) {
     player.moveX *= 0.7071;
     player.moveY *= 0.7071;
@@ -3617,6 +3609,7 @@ function updatePlayers(dt: number) {
       [moveX, moveY] = roam(p, dt);
     }
     p.cool = Math.max(0, p.cool - dt);
+    p.fireCool = Math.max(0, p.fireCool - dt);
     p.tired = Math.max(0, p.tired - dt);
     if (p.perks.shield && p.shield <= 0) {
       p.shieldWait -= dt;
@@ -4853,6 +4846,7 @@ function drawHints() {
   g.textAlign = "center";
   g.textBaseline = "middle";
   menu.hidden = players.size > 0 || admin.open;
+  controls.hidden = settings.controls === "off" || admin.open;
   if (players.size === 0) {
     g.font = `600 ${4 * U}px system-ui, sans-serif`;
     g.fillStyle = `rgba(255, 255, 255, ${0.85 + 0.12 * Math.sin(clock * 2)})`;
@@ -4884,7 +4878,7 @@ function drawHints() {
     g.font = `700 ${2.2 * U}px system-ui, sans-serif`;
     const wide = Math.max(g.measureText(text).width, g.measureText(more).width * 0.75) + 7 * U;
     const x = VW - wide - 2 * U;
-    const y = VH - 9 * U;
+    const y = controls.hidden ? VH - 9 * U : VH * 0.25;
     updateBox = { x, y, w: wide, h: 7 * U };
     g.fillStyle = "rgba(0, 0, 0, 0.6)";
     g.beginPath();
@@ -5134,9 +5128,9 @@ window.addEventListener("keydown", (event) => {
     if (event.key === "ArrowRight" || event.key === "Enter" || event.key === " ") admin.change(1);
     return;
   }
-  const player = players.get("keys") || addPlayer("keys", "keys", rand(0.3, 0.7) * W, rand(0.3, 0.7) * H);
-  wake(player);
-  keysDown.add(event.key);
+  const player = localPlayer();
+  const key = event.key.toLowerCase();
+  keysDown.add(key);
   if (player.ko > 0) {
     if (!event.repeat) {
       player.ko = Math.max(0.01, player.ko - 0.25);
@@ -5144,34 +5138,88 @@ window.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (event.key === "Shift" || event.key === "Enter") {
-    // Shift dashes, always. Enter fires a held weapon, or dashes without one.
+  const dash = dashKeys.has(key);
+  if (dash || fireKeys.has(key)) {
     if (!event.repeat) {
-      startDash(player, event.key === "Enter");
+      steer(player);
+      if (dash) startDash(player);
+      else shoot(player);
     }
     return;
   }
-  if (event.repeat || event.key.startsWith("Arrow") || event.key === " ") {
+  if (event.repeat || key.startsWith("arrow") || chargeKeys.includes(key)) {
     return;
   }
-  // Any other key is a burst; letters and digits also show and say themselves.
+  // Any other key makes a burst.
   const index = Math.floor(Math.random() * BUTTONS.length);
   burst(player.x, player.y, BUTTONS[index].hue, 1, player);
   audio.sfx.burst(index);
   player.boing = 0.6;
-  if (/^[a-z0-9]$/i.test(event.key)) {
-    const glyph = event.key.toUpperCase();
-    floater(glyph, player.x, player.y - 9 * U, BUTTONS[index].hue, 18);
-    if (settings.play !== "count") {
-      audio.say(glyph.toLowerCase(), { urgent: true });
-    }
-  }
 });
 
 window.addEventListener("keyup", (event) => {
-  keysDown.delete(event.key);
+  keysDown.delete(event.key.toLowerCase());
 });
+// On-screen controls share the keyboard avatar. Other fingers still pop targets.
+const controls = document.getElementById("controls")!;
+const stick = document.getElementById("stick")!;
+let stickPointer: number | null = null;
+let stickX = 0;
+let stickY = 0;
+
+function localPlayer() {
+  const player = players.get("keys") || addPlayer("keys", "keys", rand(0.3, 0.7) * W, rand(0.3, 0.7) * H);
+  wake(player);
+  return player;
+}
+
+function aimStick(event: PointerEvent) {
+  if (stickPointer !== event.pointerId) return;
+  const box = stick.getBoundingClientRect();
+  const x = event.clientX - box.left - box.width / 2;
+  const y = event.clientY - box.top - box.height / 2;
+  const radius = Math.max(box.width / 4, Math.hypot(x, y));
+  stickX = x / radius;
+  stickY = y / radius;
+  stick.style.setProperty("--offset", `translate(${stickX * 70}%, ${stickY * 70}%)`);
+}
+
+function resetStick() {
+  stickPointer = null;
+  stick.style.removeProperty("--offset");
+}
+
+stick.onpointerdown = event => {
+  if (stickPointer !== null) return;
+  stick.setPointerCapture(event.pointerId);
+  stickPointer = event.pointerId;
+  localPlayer();
+  aimStick(event);
+};
+stick.onpointermove = aimStick;
+stick.onlostpointercapture = event => {
+  if (event.pointerId === stickPointer) resetStick();
+};
+controls.onpointerdown = event => {
+  audio.unlock();
+  keepAwake();
+  if (!(event.target instanceof HTMLButtonElement)) return;
+  event.preventDefault();
+  touchAction(event.target.id);
+};
+controls.onclick = event => {
+  if (event.detail === 0 && event.target instanceof HTMLButtonElement) touchAction(event.target.id);
+};
+
+function touchAction(id: string) {
+  const player = localPlayer();
+  steer(player);
+  if (id === "dash") startDash(player);
+  else shoot(player);
+}
+
 function cancelInputs() {
+  resetStick();
   keysDown.clear();
   cornerHold = 0;
   cornerLatch = false;
@@ -5211,7 +5259,7 @@ document.addEventListener("touchmove", (event) => {
 
 const RESUME_STORE = "padjoy.resume.v1";
 /** Raised whenever what is kept changes shape, so an old page's game isn't read wrongly by a new one. */
-const RESUME_FORMAT = 1;
+const RESUME_FORMAT = 2;
 /** A kept game is only picked up straight after the reload it was kept for. */
 const RESUME_WITHIN = 60_000;
 

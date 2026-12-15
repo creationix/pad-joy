@@ -19,6 +19,11 @@
 <body>
 <canvas aria-label="Pad Joy. Tap or press a key to join. Escape opens settings." id="stage"></canvas>
 <button id="menu" aria-controls="admin">⚙ Settings</button>
+<div id="controls" hidden>
+  <div id="stick" aria-label="Drag to steer"></div>
+  <button id="dash">Dash</button>
+  <button id="fire">Fire</button>
+</div>
 <aside id="admin" aria-label="Game settings" hidden></aside>
 <script type="module" src="../src/main.ts"></script>
 </body>

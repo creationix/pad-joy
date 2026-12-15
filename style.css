@@ -118,3 +118,44 @@ button { cursor: pointer }
 #admin button { min-height: 44px }
 #admin p, #admin .label { color: #bdb9d4 }
 #admin .row.sel { border-color: #9b8dfc }
+
+#controls:not([hidden]) {
+  position: fixed;
+  inset: auto max(16px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+#controls > * {
+  pointer-events: auto;
+  touch-action: none;
+  border: 2px solid #ffffff80;
+  color: white;
+  font: bold 16px system-ui;
+  width: clamp(58px, 17vw, 78px);
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 50%;
+}
+#controls #stick {
+  width: clamp(84px, 24vw, 112px);
+  display: grid;
+  place-items: center;
+  margin-right: auto;
+  background: #42357280;
+}
+#stick::after {
+  content: "";
+  width: 40%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #ddd4ffce;
+  transform: var(--offset);
+}
+#dash { background: #5239c7cc }
+#fire { background: #a52860cc }
+#controls button:active { border-color: white; filter: brightness(1.4) }
+body:has(#controls:not([hidden])) #menu {
+  bottom: calc(max(18px, env(safe-area-inset-bottom)) + clamp(84px, 24vw, 112px) + 10px);
+}
