@@ -118,3 +118,9 @@ export function rename(): void {
   keep();
   void send();
 }
+
+// Scores earned while disconnected are already kept with local progress.
+window.addEventListener("online", () => {
+  if (best.wave || best.stars) void send();
+  else void refresh(true);
+});

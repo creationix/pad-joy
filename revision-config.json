@@ -1,0 +1,6 @@
+{
+  "exclude": [
+    "tests", ".githooks", ".gitignore", "AGENTS.md",
+    "code-budget.json", "code-budget.mjs", "revision.d.ts", "tsconfig.json"
+  ]
+}

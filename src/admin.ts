@@ -1,4 +1,4 @@
-// The grown-up settings panel. It opens over the running game and can be
+// The grown-up settings panel. It opens over the paused game and can be
 // driven by touch, mouse, keyboard, or the gamepad that opened it.
 
 import { SCHEMA, VERSION, settings, set } from "./settings.ts";
@@ -38,7 +38,7 @@ const ACTIONS: Action[] = [
     },
   },
   {
-    label: () => (updateWaiting() ? "A new version is ready: press to update now" : `This is the newest version (${VERSION})`),
+    label: () => (updateWaiting() ? "A new version is ready: press to update now" : `Current version (${VERSION})`),
     run() {
       applyUpdate();
     },
@@ -56,12 +56,33 @@ const rows: Row[] = [];
 
 function build() {
   const title = document.createElement("h1");
-  title.textContent = "Grown-up settings";
+  title.textContent = "Paused";
+  const resume = document.createElement("button");
+  resume.textContent = "Resume";
+  resume.onclick = () => admin.close();
+  const status = document.createElement("p");
+  if (window.appUpdate) {
+    status.textContent = "Preparing offline play…";
+    window.appUpdate.offlineReady.then(
+      () => status.textContent = "Ready offline",
+      () => status.textContent = "Offline play unavailable",
+    );
+  }
   const help = document.createElement("p");
   help.textContent =
-    "Open or close: hold LB + RB + both stick clicks, hold two fingers in the top corners, or press Esc. " +
+    "Open with Esc, both top corners, or LB + RB + both stick clicks. " +
     "On the gamepad: D-pad to move, A to change, B to close.";
-  root.append(title, help);
+  root.append(resume, title, status, help);
+  if (document.fullscreenEnabled) {
+    ACTIONS.unshift({
+      label: () => document.fullscreenElement ? "Exit full screen" : "Full screen",
+      run() {
+        const change = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+        change.catch(() => {});
+      },
+    });
+    document.addEventListener("fullscreenchange", render);
+  }
 
   for (const item of SCHEMA) {
     const row = document.createElement("div");
@@ -82,6 +103,8 @@ function build() {
       opts.append(button);
       return button;
     });
+    opts.setAttribute("role", "group");
+    opts.setAttribute("aria-label", item.label);
     row.append(label, opts);
     root.append(row);
     rows.push({ row, item, buttons });
@@ -124,7 +147,9 @@ function render() {
     }
     if (item) {
       entry.buttons.forEach((button, i) => {
-        button.classList.toggle("on", item.options[i] === settings[item.key]);
+        const selected = item.options[i] === settings[item.key];
+        button.classList.toggle("on", selected);
+        button.setAttribute("aria-pressed", String(selected));
       });
     }
   });
@@ -144,6 +169,7 @@ export const admin = {
       this.owner = owner;
       this.row = 0;
       root.hidden = false;
+      root.scrollTop = 0;
       render();
     }
   },

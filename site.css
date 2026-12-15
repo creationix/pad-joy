@@ -1,0 +1,61 @@
+* { box-sizing: border-box }
+html { background: #100c24; color: #fcf9ff; touch-action: manipulation }
+body {
+  margin: 0;
+  background: radial-gradient(ellipse 48% 480px at 72% 315px, #40247e 0%, transparent 100%);
+  font: 17px/1.6 system-ui, sans-serif;
+}
+header, main, footer { width: min(88%, 1120px); margin: auto }
+header, nav, .brand, .links, footer { display: flex; align-items: center; gap: 2em }
+header, footer { padding: 24px 0; justify-content: space-between }
+header, section { border-bottom: 1px solid #ffffff20 }
+a { color: #e1d9ff; font-weight: 650; text-underline-offset: .25em }
+nav a, .links a, .brand, footer a { text-decoration: none }
+@media (hover:hover) { a:hover { color: #ffdb64 } }
+:focus-visible { outline: 3px solid #61fff1; outline-offset: 5px }
+.brand { font-size: 24px; letter-spacing: -.045em; gap: .35em; color: white; font-weight: 900 }
+.hero { display: grid; grid-template-columns: 48% 52%; align-items: center; padding: 2.5em 0 3em }
+.hero img { width: 100%; height: auto }
+h1, h2, h3 { line-height: 1.1; margin: 0; font-weight: 900; letter-spacing: -.055em }
+h1 { font-size: clamp(60px, 10.3vw, 132px); letter-spacing: -.08em; text-shadow: 0 .055em #653ec2; margin: .04em 0 .2em }
+h1 span { color: #ffda56; text-shadow: 0 .055em #be582e }
+p, dd, figcaption { color: #c7c1df; margin: 0 }
+section > p { max-width: 65ch }
+.hero p:not(.tag) { max-width: 36ch; font-size: clamp(18px, 1.6vw, 22px) }
+.tag { text-transform: uppercase; font: bold 14px ui-monospace, monospace; color: #72e8e1; letter-spacing: .13em }
+.links { margin-top: 2em }
+.play { display: inline-flex; align-items: center; justify-content: center; gap: .7em; background: #ffda56; padding: .75em 1.6em; border-radius: 100px; font-size: 20px; font-weight: 850; color: #1b1231; box-shadow: 0 5px #cc7429 }
+.play:hover { background: #ffe689; color: #1b1231 }
+.play span { font-size: .8em }
+section { padding: 4em 0 }
+h2 { font-size: clamp(36px, 4vw, 52px); margin: .3em 0 .75em }
+.gallery { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px }
+figure { margin: 0 }
+figure a, figure img { display: block; width: 100%; border-radius: 16px }
+figure img { border: 1px solid #ffffff36; aspect-ratio: 1.6 }
+figure a:hover { outline: 2px solid }
+figcaption { font-size: 16px }
+h3 { font-size: 24px; margin: .8em 0 .4em; color: white }
+dl { display: grid; grid-template-columns: 24% 1fr; gap: 1.2em; margin: 2em 0 0; max-width: 900px }
+dt { font-weight: 750; color: #ffdb64 }
+#devlog dl { margin-bottom: 2em }
+footer { padding: 2em 0; font-size: 15px }
+@media (max-width: 950px) {
+  .gallery { grid-template-columns: 1fr 1fr }
+  .links { gap: 1.2em }
+  .play { font-size: 17px; padding: .8em 1.2em }
+}
+@media (max-width: 760px) {
+  body { background: radial-gradient(ellipse 65% 290px at 50% 550px, #40247e, transparent) }
+  header { gap: .65em; flex-direction: column; padding: 14px 0 }
+  nav { gap: 1.2em; font-size: 15px }
+  .hero { display: flex; flex-direction: column; text-align: center; padding-bottom: 1em }
+  .hero img { max-width: 390px; margin-top: 1em }
+  h1 { font-size: 21vw }
+  .links { justify-content: center; flex-wrap: wrap; font-size: 15px }
+  section { padding: 2.5em 0 }
+  dl { grid-template-columns: auto; gap: .25em; margin-top: 1em }
+  dt { margin-top: 1em }
+  footer { flex-wrap: wrap; gap: .6em }
+}
+@media (max-width: 540px) { .gallery { grid-template-columns: auto; gap: 2em } }

@@ -57,7 +57,10 @@ export function applyUpdate(): void {
     }
   }
   if (appUpdate) {
-    appUpdate.reload();
+    appUpdate.reload().catch(() => {
+      // Avoid an automatic retry every frame when a download fails.
+      window.setTimeout(() => { reloading = false; }, 30_000);
+    });
   } else {
     location.reload();
   }

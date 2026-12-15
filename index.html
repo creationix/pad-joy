@@ -2,23 +2,88 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black">
-<meta name="theme-color" content="#000000">
-<meta name="color-scheme" content="dark">
-<meta name="version" content="dev">
-<meta name="app-update" content="manual">
-<title>Pad Joy</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#100c24">
+<meta name="description" content="Play Pad Joy together on one screen. Pop stars, team up against bosses or race for points with gamepads, keys and touch.">
+<title>Pad Joy · A shared arcade</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="site.css">
+<script>
+  // Older installs and games reloading for their first update still arrive here.
+  let resuming = false
+  try {
+    resuming = Boolean(sessionStorage.getItem('padjoy.resume.v1'))
+  } catch {
+    // Storage is optional.
+  }
+  const installed = matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches
+  if (navigator.standalone || installed || resuming) location.replace('play/')
+  navigator.serviceWorker?.register('/_revision/sw.js', { scope: '/' }).catch(() => {})
+</script>
 </head>
 <body>
-<canvas id="stage"></canvas>
-<div id="admin" hidden></div>
-<script type="module" src="src/main.ts"></script>
+<header>
+  <a class="brand" href="./"><img src="icon.svg" width="42" height="42" alt="">Pad Joy</a>
+  <nav aria-label="Main"><a href="#games">Games</a><a href="#install">Install</a><a href="#devlog">Devlog</a><a href="https://github.com/creationix/pad-joy">GitHub ↗</a></nav>
+</header>
+<main>
+  <section class="hero">
+    <div>
+      <p class="tag">✦ &nbsp; Local multiplayer</p>
+      <h1>Pad <span>Joy</span></h1>
+      <p>A little arcade for one big screen. Pop stars, chase high scores and explore dungeons together.</p>
+      <div class="links"><a class="play" href="play/"><span aria-hidden="true">▶</span> Play now</a><a href="#controls">How to play ↓</a></div>
+    </div>
+    <img src="orbit.svg" width="620" height="500" alt="">
+  </section>
+  <section id="games">
+    <p class="tag">01 &nbsp; / &nbsp; Screenshots</p>
+    <h2>Pick your game</h2>
+    <div class="gallery">
+      <figure><a href="shots/pop.jpg"><img src="shots/pop.jpg" alt="A purple player popping stars in space"></a>
+        <figcaption><h3>Pop</h3>Burst the stars. Try Poke for free play or Count to hear each number as you go.</figcaption></figure>
+      <figure><a href="shots/quest.jpg"><img src="shots/quest.jpg" alt="Getting ready for a quest in the ocean"></a>
+        <figcaption><h3>Quest</h3>Steer with keys or a gamepad to start. Share lives and clear waves of baddies. A boss shows up every fifth wave.</figcaption></figure>
+      <figure><a href="shots/dungeon.jpg"><img src="shots/dungeon.jpg" alt="The dungeon map in Pad Joy"></a>
+        <figcaption><h3>Dungeon</h3>Find keys, collect gems and unlock the next level. Use a keyboard or gamepad to steer.</figcaption></figure>
+      <figure><a href="shots/versus.jpg"><img src="shots/versus.jpg" alt="Players competing in the lava theme"></a>
+        <figcaption><h3>Versus</h3>Grab two gamepads or share a keyboard and a controller. Score the most points in a minute.</figcaption></figure>
+    </div>
+  </section>
+  <section id="controls">
+    <p class="tag">02 &nbsp; / &nbsp; Controls</p>
+    <h2>Jump right in</h2>
+    <p>Play solo or join in on the same device. Open settings to pause, switch games under <b>Play</b>, or change the theme, difficulty and sound.</p>
+    <dl>
+      <dt>Gamepad</dt><dd>Press a button to join. Steer with a stick and hold a trigger to charge. Hold both bumpers and click both sticks for two seconds to open settings.</dd>
+      <dt>Keyboard</dt><dd>Move with the arrows, hold Space and release to pop, or press Shift to dash. Esc opens settings.</dd>
+      <dt>Touch</dt><dd>Tap to pop or hold to charge. Each finger can help. Hold both top corners for a moment to open settings.</dd>
+    </dl>
+  </section>
+  <section id="install">
+    <p class="tag">03 &nbsp; / &nbsp; Install</p>
+    <h2>Take it offline</h2>
+    <p><a href="play/">Open the game</a> while online. Wait for “Ready offline” in settings before disconnecting. Your scores stay on this device. The team leaderboard needs a connection.</p>
+    <dl>
+      <dt>iPhone or iPad</dt><dd>In Safari, tap Share, then Add to Home Screen. Choose Open as Web App if offered.</dd>
+      <dt>Android or desktop</dt><dd>In Chrome or Edge, choose the install icon in the address bar or Install app in the browser menu.</dd>
+    </dl>
+  </section>
+  <section id="devlog">
+    <p class="tag">04 &nbsp; / &nbsp; Devlog</p>
+    <h2>What’s new</h2>
+    <dl>
+      <dt>Dec 15, 2026</dt><dd>Pad Joy has a new home. The installed game opens straight into play, and settings pause the action.</dd>
+      <dt>Dec 2, 2026</dt><dd>Two fingers can now pop targets together without accidentally zooming the screen.</dd>
+      <dt>Nov 30, 2026</dt><dd>Added team leaderboards, offline play and updates that carry your game across a reload.</dd>
+      <dt>Nov 29, 2026</dt><dd>Quest, Dungeon and Versus joined the arcade, along with bosses and a shop.</dd>
+      <dt>Nov 28, 2026</dt><dd>Pad Joy started as a playground for gamepads, fingers and keys.</dd>
+    </dl>
+    <a href="https://github.com/creationix/pad-joy/commits/main/">Full history on GitHub ↗</a>
+  </section>
+</main>
+<footer><a href="play/">▶ Play Pad Joy</a><a href="https://revision.studio/">Hosted on revision.studio ↗</a></footer>
 </body>
 </html>

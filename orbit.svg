@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 500">
+  <defs>
+    <radialGradient id="violet" cx=".35" cy=".21" r=".8">
+      <stop stop-color="#d5adff"/><stop offset=".47" stop-color="#a273ff"/><stop offset=".84" stop-color="#7746ed"/><stop offset="1" stop-color="#5321bd"/>
+    </radialGradient>
+    <radialGradient id="mint" cx=".3" cy=".2" r=".85">
+      <stop stop-color="#8efffb"/><stop offset=".7" stop-color="#25d9e6"/><stop offset="1" stop-color="#1672e0"/>
+    </radialGradient>
+    <radialGradient id="pink" cx=".32" cy=".2" r=".86">
+      <stop stop-color="#ffadc3"/><stop offset=".7" stop-color="#ff5a92"/><stop offset="1" stop-color="#d73186"/>
+    </radialGradient>
+    <g id="orb">
+      <circle r="133" stroke="#fff" stroke-opacity=".28" stroke-width="3"/>
+      <path d="M-94 -62Q-78 -87 -51 -98" stroke="white" stroke-opacity=".48" stroke-width="13" fill="none" stroke-linecap="round"/>
+      <ellipse cx="-80" cy="29" rx="19" ry="10" fill="#ff97c3" opacity=".75"/>
+      <ellipse cx="80" cy="29" rx="19" ry="10" fill="#ff97c3" opacity=".75"/>
+      <g fill="#fff">
+        <ellipse cx="-46" cy="-10" rx="31" ry="36"/><ellipse cx="46" cy="-10" rx="31" ry="36"/>
+      </g>
+      <g fill="#191039">
+        <ellipse cx="-52" cy="-7" rx="16" ry="21"/><ellipse cx="40" cy="-7" rx="16" ry="21"/>
+        <path d="M-34 41Q0 53 34 41Q26 77 0 77T-34 41"/>
+      </g>
+      <g fill="white"><circle cx="-56" cy="-15" r="6"/><circle cx="36" cy="-15" r="6"/></g>
+      <path d="M-18 69Q-6 55 15 71Q0 83 -18 69" fill="#ff7c9d"/>
+    </g>
+    <path id="star" d="M0-29L9-10 30-9 14 6 19 27 0 16-19 27-14 6-30-9-9-10Z" stroke="#ffda56" stroke-width="6" stroke-linejoin="round" fill="#ffda56"/>
+    <path id="spark" d="M0-17Q2-2 13 0Q2 2 0 17Q-2 2-13 0Q-2-2 0-17"/>
+  </defs>
+  <g transform="rotate(-25 306 254)" fill="none">
+    <ellipse cx="306" cy="254" rx="299" ry="137" stroke="#ad94fc" opacity=".45" stroke-width="2" stroke-dasharray="5 10"/>
+    <ellipse cx="306" cy="254" rx="249" ry="100" stroke="#a380ff" opacity=".23" stroke-width="3"/>
+  </g>
+  <g fill="#a785ff"><use href="#spark" x="80" y="253"/><use href="#spark" x="287" y="55"/><use href="#spark" x="552" y="286"/>
+    <circle cx="210" cy="101" r="6"/><circle cx="377" cy="411" r="7"/><circle cx="600" cy="180" r="4"/></g>
+  <g fill="#68fff1"><use href="#spark" x="430" y="102"/><circle cx="66" cy="322" r="5"/><circle cx="286" cy="445" r="4"/></g>
+  <g fill="#ffe47a"><use href="#spark" x="117" y="417"/><use href="#spark" x="518" y="207"/><circle cx="52" cy="153" r="4"/></g>
+  <use href="#star" transform="translate(123 133) rotate(-16) scale(1.06)"/>
+  <use href="#star" transform="translate(477 380) rotate(16) scale(.8)"/>
+  <use href="#orb" transform="translate(320 233) rotate(10)" fill="url(#violet)"/>
+  <use href="#orb" transform="translate(181 342) rotate(-14) scale(-.52 .52)" fill="url(#mint)"/>
+  <use href="#orb" transform="translate(506 114) rotate(14) scale(.38)" fill="url(#pink)"/>
+</svg>

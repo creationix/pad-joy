@@ -281,9 +281,14 @@ const dungeon = {
 const KEY_HUES = [48, 320];
 /** What each player has banked and bought, kept by the player's id so it is there next time. */
 const LEDGER_STORE = "padjoy.ledger.v1";
+// A truncated or invalid save must not prevent the next write.
+function record(data: unknown) {
+  return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+}
+
 let ledger: Record<string, LedgerEntry> = {};
 try {
-  ledger = JSON.parse(localStorage.getItem(LEDGER_STORE) || "{}") || {};
+  ledger = record(JSON.parse(localStorage.getItem(LEDGER_STORE) || "{}")) as typeof ledger;
 } catch {
   // No storage: points and perks last for this visit.
 }
@@ -297,8 +302,8 @@ function saveLedger(p: Player) {
 }
 try {
   const saved = JSON.parse(localStorage.getItem(DUNGEON_STORE) || "{}");
-  dungeon.stars = saved.stars || {};
-  dungeon.detail = saved.detail || {};
+  dungeon.stars = record(saved.stars) as typeof dungeon.stars;
+  dungeon.detail = record(saved.detail) as typeof dungeon.detail;
 } catch {
   // No storage, or a damaged save: every level but the first is locked again.
 }
@@ -324,6 +329,7 @@ function color(hue: number, alpha = 1, lighter = 0) {
 }
 
 function resize() {
+  cancelInputs();
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   const old = U;
   VW = window.innerWidth;
@@ -3350,7 +3356,13 @@ function faceBurst(player: Player, index: number) {
 }
 
 function pollGamepads(dt: number) {
-  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  let pads;
+  try {
+    pads = navigator.getGamepads?.() ?? [];
+  } catch {
+    // A browser policy can disable gamepads without hiding the API.
+    return;
+  }
   const seen = new Set();
   for (const pad of pads) {
     if (!pad || !pad.connected) {
@@ -3358,6 +3370,7 @@ function pollGamepads(dt: number) {
     }
     const id = `pad${pad.index}`;
     seen.add(id);
+    if (admin.open && admin.owner !== id) continue;
     const down = pad.buttons.map((button) => button.pressed);
     const axis = (i: number) => (Math.abs(pad.axes[i] || 0) > 0.2 ? pad.axes[i] : 0);
     let stickX = axis(0) + axis(2);
@@ -3388,7 +3401,7 @@ function pollGamepads(dt: number) {
         if (player.combo >= COMBO_SECONDS) {
           player.combo = 0;
           player.comboLatch = true;
-          admin.toggle(id);
+          toggleSettings(id);
           rumble(player, 0.8, 0.2, 150);
         }
       }
@@ -3526,7 +3539,7 @@ function pollKeyboard(dt: number) {
     return;
   }
   // Space: hold to grow, let go to pop, as the triggers do. A quick tap is a burst.
-  if (keysDown.has(" ") && !admin.open) {
+  if (keysDown.has(" ")) {
     wake(player);
     grow(player, "keys", dt, dt);
   } else if (player.spent) {
@@ -3779,7 +3792,7 @@ function updateCornerHold(dt: number) {
       if (cornerHold >= 1.5) {
         cornerLatch = true;
         cornerHold = 0;
-        admin.toggle(null);
+        toggleSettings(null);
       }
     }
   } else {
@@ -4839,9 +4852,10 @@ function drawJar() {
 function drawHints() {
   g.textAlign = "center";
   g.textBaseline = "middle";
+  menu.hidden = players.size > 0 || admin.open;
   if (players.size === 0) {
     g.font = `600 ${4 * U}px system-ui, sans-serif`;
-    g.fillStyle = `rgba(255, 255, 255, ${0.3 + 0.2 * Math.sin(clock * 2)})`;
+    g.fillStyle = `rgba(255, 255, 255, ${0.85 + 0.12 * Math.sin(clock * 2)})`;
     g.fillText("Press any button, tap, or press a key", VW / 2, VH / 2);
     if (canInstallOnIos) {
       // On an iPhone or iPad, from the home screen the game fills the screen and plays with no network.
@@ -4923,14 +4937,19 @@ function goodTimeToUpdate() {
 }
 
 function frame(now: number) {
-  const dt = Math.min(0.05, (now - last) / 1000 || 0);
+  const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  clock += dt;
-
   pollGamepads(dt);
+  updateCornerHold(dt);
+  if (!admin.open) advance(dt);
+  draw(admin.open ? 0 : dt);
+  requestAnimationFrame(frame);
+}
+
+function advance(dt: number) {
+  clock += dt;
   pollKeyboard(dt);
   updateDungeon(dt);
-  updateCornerHold(dt);
   // Among walls, things move in short steps, so that nothing fast gets through one.
   const steps = maze ? Math.max(1, Math.ceil(dt / 0.017)) : 1;
   for (let step = 0; step < steps; step++) {
@@ -4943,7 +4962,7 @@ function frame(now: number) {
   }
   updateBank(dt);
   updateVersus(dt);
-  if (updateWaiting() && !admin.open && goodTimeToUpdate()) {
+  if (updateWaiting() && goodTimeToUpdate()) {
     applyUpdate();
   }
   hintWait = Math.max(0, hintWait - dt);
@@ -4985,7 +5004,9 @@ function frame(now: number) {
       floaters.splice(i, 1);
     }
   }
+}
 
+function draw(dt: number) {
   g.fillStyle = background || "#000";
   g.fillRect(0, 0, VW, VH);
   drawAmbient(dt);
@@ -5016,8 +5037,6 @@ function frame(now: number) {
   drawVersus();
   drawDungeonHud();
   drawHints();
-
-  requestAnimationFrame(frame);
 }
 
 // ---------------------------------------------------------------- events
@@ -5039,11 +5058,13 @@ async function keepAwake() {
 
 canvas.addEventListener("pointerdown", (event) => {
   event.preventDefault();
+  if (admin.open) return;
   if (updateBox && updateWaiting() && event.clientX >= updateBox.x && event.clientX <= updateBox.x + updateBox.w && event.clientY >= updateBox.y && event.clientY <= updateBox.y + updateBox.h) {
     // A tap on the notice: update now.
     applyUpdate();
     return;
   }
+  canvas.setPointerCapture(event.pointerId);
   audio.unlock();
   keepAwake();
   const id = `ptr${event.pointerId}`;
@@ -5072,8 +5093,9 @@ canvas.addEventListener("pointermove", (event) => {
   }
 });
 
-for (const type of ["pointerup", "pointercancel", "pointerleave"] as const) {
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const) {
   canvas.addEventListener(type, (event) => {
+    if (type === "pointerup") audio.unlock();
     const id = `ptr${event.pointerId}`;
     const player = players.get(id);
     if (!player) {
@@ -5092,6 +5114,7 @@ for (const type of ["pointerup", "pointercancel", "pointerleave"] as const) {
 }
 
 window.addEventListener("keydown", (event) => {
+  if (event.key === "Tab" || (event.target instanceof HTMLButtonElement && ["Enter", " "].includes(event.key))) return;
   if (event.metaKey || event.ctrlKey || event.altKey) {
     return;
   }
@@ -5100,7 +5123,7 @@ window.addEventListener("keydown", (event) => {
   keepAwake();
   if (event.key === "Escape") {
     if (!event.repeat) {
-      admin.toggle(null);
+      toggleSettings(null);
     }
     return;
   }
@@ -5148,11 +5171,34 @@ window.addEventListener("keydown", (event) => {
 window.addEventListener("keyup", (event) => {
   keysDown.delete(event.key);
 });
-window.addEventListener("blur", () => keysDown.clear());
+function cancelInputs() {
+  keysDown.clear();
+  cornerHold = 0;
+  cornerLatch = false;
+  for (const [id, p] of players) {
+    if (p.kind === "touch") players.delete(id);
+    audio.sfx.chargeEnd(id);
+    letGo(p);
+    p.charge = 0;
+    p.moveX = p.moveY = 0;
+  }
+}
+
+function toggleSettings(owner: string | null) {
+  cancelInputs();
+  admin.toggle(owner);
+}
+
+const menu = document.querySelector<HTMLButtonElement>("#menu")!;
+menu.onclick = () => toggleSettings(null);
+window.addEventListener("blur", cancelInputs);
 
 window.addEventListener("resize", resize);
 window.addEventListener("orientationchange", resize);
-document.addEventListener("visibilitychange", keepAwake);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) cancelInputs();
+  else void keepAwake();
+});
 // No zooming, no long-press menu, no text selection: Safari on iOS ignores the viewport's limits, so its gestures are refused here too.
 for (const type of ["contextmenu", "dragstart", "selectstart", "gesturestart", "gesturechange", "gestureend", "dblclick"]) {
   document.addEventListener(type, (event) => event.preventDefault(), { passive: false });

@@ -162,7 +162,7 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
 
 ## In this game
 
-- The version tag is in `index.html`, holding `dev` for when the file is opened from disk. The game shows it on the
+- The public site is `index.html` and allows zoom. The game and its version tag are in `play/index.html`, holding `dev` for when the file is opened from disk. The game shows it on the
   start screen and at the foot of the settings panel.
 - The leaderboard is in `src/board.ts` and `_sql/`: each device is a team, named by two picks from fixed word lists, and the
   server keeps its best quest wave and dungeon stars. Without a server the game plays on with no board.
@@ -179,7 +179,7 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
 - The source is TypeScript in `src/`, checked strictly. A `pre-push` hook in `.githooks` runs `tsc --noEmit`;
   turn it on in a new checkout with `git config core.hooksPath .githooks`. It uses `tsc` if that is installed,
   and otherwise fetches it with `npx`, so nothing from npm is kept in the project.
-- Zoom is off, as revision's phone page says for games: the viewport, `touch-action: none` on the page (the settings
+- In the game zoom is off, as revision's phone page says for games: the viewport, `touch-action: none` on the page (the settings
   panel scrolls with `pan-y`), and Safari's gesture events, `dblclick` and two-finger `touchmove` refused in `src/main.ts`.
 - The code has a budget, in `code-budget.json`, counted over `src/` by `code-budget.mjs` (a copy of
   `https://revision.studio/_revision/code-budget.mjs`). The `pre-push` hook runs it after the type check. When it fails,
